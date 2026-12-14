@@ -1,0 +1,140 @@
+package app.lanotify.adv
+
+import app.lanotify.adv.data.AppRenotifyConfig
+import app.lanotify.adv.data.PriorityMode
+import app.lanotify.adv.data.RenotifyMode
+import app.lanotify.adv.data.StoredDevice
+import app.lanotify.adv.domain.Routing
+import app.lanotify.lametric.Priority
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RoutingTest {
+
+    private fun device(name: String, ssids: List<String>, enabled: Boolean = true) = StoredDevice(
+        name = name,
+        host = "192.168.10.73",
+        ssids = ssids,
+        enabled = enabled,
+    )
+
+    @Test
+    fun `normalizeSsid strips quotes and rejects unknown`() {
+        assertEquals("HomeNet", Routing.normalizeSsid("\"HomeNet\""))
+        assertEquals("HomeNet", Routing.normalizeSsid("HomeNet"))
+        assertEquals(null, Routing.normalizeSsid("<unknown ssid>"))
+        assertEquals(null, Routing.normalizeSsid(""))
+        assertEquals(null, Routing.normalizeSsid(null))
+        assertEquals(null, Routing.normalizeSsid("\"\""))
+    }
+
+    @Test
+    fun `matching devices require enabled and ssid membership`() {
+        val devices = listOf(
+            device("home", listOf("HomeNet")),
+            device("office", listOf("OfficeNet")),
+            device("off", listOf("HomeNet"), enabled = false),
+        )
+        assertEquals(listOf("home"), Routing.matchingDevices(devices, "\"HomeNet\"", false).map { it.name })
+        assertEquals(listOf("office"), Routing.matchingDevices(devices, "OfficeNet", false).map { it.name })
+        assertTrue(Routing.matchingDevices(devices, "CafeNet", false).isEmpty())
+        assertTrue(Routing.matchingDevices(devices, null, false).isEmpty())
+        assertTrue(Routing.matchingDevices(devices, "<unknown ssid>", false).isEmpty())
+    }
+
+    @Test
+    fun `ignore routing returns all enabled`() {
+        val devices = listOf(device("a", listOf("X")), device("b", emptyList()), device("c", listOf("X"), false))
+        assertEquals(listOf("a", "b"), Routing.matchingDevices(devices, null, true).map { it.name })
+    }
+
+    @Test
+    fun `shouldForward only allowlisted third parties`() {
+        assertTrue(Routing.shouldForward("com.example.chat", listOf("com.example.chat"), "app.lanotify.adv"))
+        assertFalse(Routing.shouldForward("com.example.other", listOf("com.example.chat"), "app.lanotify.adv"))
+        assertFalse(Routing.shouldForward("app.lanotify.adv", listOf("app.lanotify.adv"), "app.lanotify.adv"))
+        assertFalse(Routing.shouldForward("com.example.chat", emptyList(), "app.lanotify.adv"))
+    }
+
+    @Test
+    fun `frames include app in primary and icon on first frame only`() {
+        val frames = Routing.buildFrames("Telegram", "Hi", "long body", includeAppName = true, icon = "i555")
+        assertEquals(2, frames.size)
+        assertEquals("Telegram: Hi", frames[0].text)
+        assertEquals("i555", frames[0].icon)
+        assertEquals("long body", frames[1].text)
+        assertEquals(null, frames[1].icon)
+    }
+
+    @Test
+    fun `frames without app name and body de-duped`() {
+        val frames = Routing.buildFrames("Telegram", "Only title", "Only title", includeAppName = false, icon = "")
+        assertEquals(listOf("Only title"), frames.map { it.text })
+        assertEquals(null, frames[0].icon)
+    }
+
+    @Test
+    fun `truncation bounds long text`() {
+        val frames = Routing.buildFrames("App", "t", "x".repeat(500), includeAppName = false, icon = "i1")
+        assertTrue(frames[1].text.length <= Routing.MAX_FRAME_TEXT)
+        assertTrue(frames[1].text.endsWith("..."))
+    }
+
+    @Test
+    fun `effective icon prefers per-app override over default`() {
+        val icons = mapOf("com.example.chat" to "i1234", "com.example.blank" to "  ")
+        assertEquals("i1234", Routing.effectiveIcon("com.example.chat", icons, "i555"))
+        assertEquals("i555", Routing.effectiveIcon("com.example.blank", icons, "i555"))
+        assertEquals("i555", Routing.effectiveIcon("com.example.other", icons, "i555"))
+        assertEquals("", Routing.effectiveIcon("com.example.other", emptyMap(), ""))
+    }
+
+    @Test
+    fun `renotify limits and summary`() {
+        assertEquals(1, Routing.renotifyTotalLimit(AppRenotifyConfig(mode = RenotifyMode.OFF.name)))
+        assertEquals(
+            3,
+            Routing.renotifyTotalLimit(
+                AppRenotifyConfig(mode = RenotifyMode.REPEAT_COUNT.name, count = 3, intervalSeconds = 30),
+            ),
+        )
+        assertEquals(
+            null,
+            Routing.renotifyTotalLimit(
+                AppRenotifyConfig(mode = RenotifyMode.UNTIL_CLEARED.name, intervalSeconds = 60),
+            ),
+        )
+        assertFalse(Routing.shouldRenotify(AppRenotifyConfig()))
+        assertFalse(Routing.shouldRenotify(AppRenotifyConfig(mode = RenotifyMode.REPEAT_COUNT.name, count = 1)))
+        assertTrue(Routing.shouldRenotify(AppRenotifyConfig(mode = RenotifyMode.REPEAT_COUNT.name, count = 2)))
+        assertTrue(Routing.shouldRenotify(AppRenotifyConfig(mode = RenotifyMode.UNTIL_CLEARED.name)))
+
+        assertEquals("Off", Routing.renotifySummary(null))
+        assertEquals(
+            "3× every 30s",
+            Routing.renotifySummary(
+                AppRenotifyConfig(mode = RenotifyMode.REPEAT_COUNT.name, count = 3, intervalSeconds = 30),
+            ),
+        )
+        assertEquals(
+            "Until cleared · every 1m",
+            Routing.renotifySummary(
+                AppRenotifyConfig(mode = RenotifyMode.UNTIL_CLEARED.name, intervalSeconds = 60),
+            ),
+        )
+        assertEquals("90s", Routing.formatInterval(90))
+        assertEquals("2m", Routing.formatInterval(120))
+    }
+
+    @Test
+    fun `priority policy`() {
+        assertEquals(Priority.INFO, Routing.initialPriority(PriorityMode.AUTO))
+        assertEquals(Priority.INFO, Routing.initialPriority(PriorityMode.INFO_ONLY))
+        assertEquals(Priority.CRITICAL, Routing.initialPriority(PriorityMode.CRITICAL_ONLY))
+        assertTrue(Routing.shouldEscalate(PriorityMode.AUTO))
+        assertFalse(Routing.shouldEscalate(PriorityMode.INFO_ONLY))
+        assertFalse(Routing.shouldEscalate(PriorityMode.CRITICAL_ONLY))
+    }
+}

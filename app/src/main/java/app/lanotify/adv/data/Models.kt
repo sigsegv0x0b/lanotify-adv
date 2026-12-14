@@ -1,0 +1,66 @@
+package app.lanotify.adv.data
+
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+/** One configured LaMetric device, as persisted. Token is stored encrypted only. */
+@Serializable
+data class StoredDevice(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val host: String,
+    val port: Int = 4343,
+    /** Transport enum name: HTTPS_TLS12_TRUST_ALL or HTTP. */
+    val transport: String = "HTTPS_TLS12_TRUST_ALL",
+    val tokenEncrypted: String = "",
+    val ssids: List<String> = emptyList(),
+    val enabled: Boolean = true,
+)
+
+enum class PriorityMode { AUTO, INFO_ONLY, CRITICAL_ONLY }
+
+enum class RenotifyMode { OFF, REPEAT_COUNT, UNTIL_CLEARED }
+
+/**
+ * Per-app renotify policy: how many times a notification is (re)sent to the
+ * clock and how long to wait between sends. `REPEAT_COUNT` sends [count]
+ * times in total (including the first); `UNTIL_CLEARED` keeps sending every
+ * [intervalSeconds] until the phone notification is removed.
+ */
+@Serializable
+data class AppRenotifyConfig(
+    val mode: String = RenotifyMode.OFF.name,
+    val count: Int = 3,
+    val intervalSeconds: Int = 60,
+) {
+    val modeEnum: RenotifyMode
+        get() = runCatching { RenotifyMode.valueOf(mode) }.getOrDefault(RenotifyMode.OFF)
+}
+
+@Serializable
+data class AppSettings(
+    val selectedPackages: List<String> = emptyList(),
+    /** Per-package LaMetric icon overrides (package -> icon id). Absent = use [defaultIcon]. */
+    val appIcons: Map<String, String> = emptyMap(),
+    /** Per-package renotify policies. Absent = notify once (no repeats). */
+    val appRenotify: Map<String, AppRenotifyConfig> = emptyMap(),
+    val priorityMode: String = PriorityMode.AUTO.name,
+    val defaultIcon: String = "i555",
+    val soundId: String = "notification",
+    val soundRepeat: Int = 1,
+    val cycles: Int = 2,
+    val includeAppName: Boolean = true,
+    val dismissOnRemoval: Boolean = false,
+    /** Debug/emulator aid: forward regardless of current SSID (still allowlisted apps only). */
+    val ignoreSsidRouting: Boolean = false,
+) {
+    val priorityModeEnum: PriorityMode
+        get() = runCatching { PriorityMode.valueOf(priorityMode) }.getOrDefault(PriorityMode.AUTO)
+}
+
+@Serializable
+data class LogEntry(
+    val timestampMillis: Long,
+    val success: Boolean,
+    val message: String,
+)

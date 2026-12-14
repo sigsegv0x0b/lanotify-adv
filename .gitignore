@@ -1,0 +1,13 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+lametric/build/
+local.properties
+*.iml
+.idea/
+.DS_Store
+# Release signing material — back up separately, never commit
+keystore.properties
+*.keystore
+*.jks

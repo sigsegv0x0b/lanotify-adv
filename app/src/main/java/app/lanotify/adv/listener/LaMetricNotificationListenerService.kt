@@ -1,0 +1,315 @@
+package app.lanotify.adv.listener
+
+import android.app.Notification
+import android.content.pm.PackageManager
+import android.os.Build
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.util.Log
+import app.lanotify.adv.LanotifyApp
+import app.lanotify.adv.data.AppRenotifyConfig
+import app.lanotify.adv.data.AppSettings
+import app.lanotify.adv.data.LogEntry
+import app.lanotify.adv.data.StoredDevice
+import app.lanotify.adv.domain.Routing
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Forwards allowlisted app notifications to matching LaMetric devices.
+ *
+ * Flow per posted notification: parse extras → allowlist/ongoing/summary
+ * filters → debounce identical updates → SSID routing → send (with
+ * critical-escalation) → log. LaMetric ids are remembered per
+ * `StatusBarNotification.key` so updates replace (dismiss old) rather than
+ * spam the clock, and removals can dismiss when the setting is enabled.
+ *
+ * Per-app renotify policies additionally re-send the notification as a fresh
+ * clock notification on an interval (dismissing the previous repeat first),
+ * either a fixed number of times in total or until the phone notification
+ * is removed. Frames remain only the title/body pages of each single send.
+ */
+class LaMetricNotificationListenerService : NotificationListenerService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val app: LanotifyApp get() = application as LanotifyApp
+
+    private data class ActiveSend(
+        val fingerprint: String,
+        val lametricIds: Map<String, String>, // deviceId -> lametric notification id
+        val createdAtMillis: Long,
+    )
+
+    private val active = ConcurrentHashMap<String, ActiveSend>()
+    private val renotifyJobs = ConcurrentHashMap<String, Job>()
+    private val labelCache = ConcurrentHashMap<String, String>()
+
+    override fun onCreate() {
+        super.onCreate()
+        runCatching { app.ssidTracker.ensureRegistered() }
+        Log.i(TAG, "notification listener connected")
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        scope.launch { handlePosted(sbn) }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification, ranking: RankingMap, reason: Int) {
+        val key = sbn.key
+        // Stop any renotify loop for this notification first, even if nothing
+        // was ever delivered (e.g. it was waiting for a matching SSID).
+        val renotifyJob = renotifyJobs.remove(key)
+        renotifyJob?.cancel()
+        val removed = active.remove(key) ?: return
+        // "Cleared or read": user swiped it away (CANCEL*) or opened/read it
+        // in the source app (CLICK, or the app cancelling its own seen
+        // notification). In those cases the clock copy is always deleted, as
+        // it is for any notification with an active renotify loop. Other
+        // removal reasons (error, package change, ...) defer to the global
+        // dismiss-on-removal setting.
+        val clearedOrRead = reason == REASON_CLICK ||
+            reason == REASON_CANCEL ||
+            reason == REASON_CANCEL_ALL ||
+            reason == REASON_APP_CANCEL ||
+            reason == REASON_APP_CANCEL_ALL ||
+            reason == REASON_ASSISTANT_CANCEL
+        scope.launch {
+            val settings = app.store.settingsFlow.first()
+            val shouldDelete = settings.dismissOnRemoval || renotifyJob != null || clearedOrRead
+            if (!shouldDelete) return@launch
+            val devices = app.store.devicesFlow.first().associateBy { it.id }
+            removed.lametricIds.forEach { (deviceId, lametricId) ->
+                devices[deviceId]?.let { app.deviceSender.dismiss(it, lametricId) }
+            }
+            Log.i(
+                TAG,
+                "Deleted clock notification for removed ${sbn.packageName} " +
+                    "(reason=$reason, renotify=${renotifyJob != null})",
+            )
+        }
+    }
+
+    private suspend fun handlePosted(sbn: StatusBarNotification) {
+        val notification: Notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        val settings = app.store.settingsFlow.first()
+        if (!Routing.shouldForward(sbn.packageName, settings.selectedPackages, packageName)) return
+
+        val extras = notification.extras
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = (
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                ?: extras.getCharSequence(Notification.EXTRA_TEXT)
+                ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)
+            )?.toString().orEmpty()
+        if (title.isBlank() && text.isBlank()) return
+
+        val fingerprint = title + "|" + text
+
+        // Debounce repeated updates of the same notification (e.g. chat apps).
+        active[sbn.key]?.let { existing ->
+            if (existing.fingerprint == fingerprint &&
+                System.currentTimeMillis() - existing.createdAtMillis < DEBOUNCE_MS
+            ) {
+                return
+            }
+        }
+
+        app.ssidTracker.refresh()
+        val currentSsid = app.ssidTracker.currentSsid.value
+        val allDevices = app.store.devicesFlow.first()
+        val targets = Routing.matchingDevices(allDevices, currentSsid, settings.ignoreSsidRouting)
+        val renotifyConfig = settings.appRenotify[sbn.packageName] ?: AppRenotifyConfig()
+        val shouldLoop = Routing.shouldRenotify(renotifyConfig)
+        if (targets.isEmpty()) {
+            Log.i(TAG, "no matching device for ${sbn.packageName} (ssid=${currentSsid ?: "unknown"})")
+            if (!shouldLoop) return
+            // With a renotify policy the loop below keeps trying on its
+            // interval, so it can still deliver once a matching network appears.
+        }
+
+        // A changed notification restarts its renotify cycle from scratch.
+        renotifyJobs.remove(sbn.key)?.cancel()
+
+        // Replace previous display of this same notification version, if any.
+        active.remove(sbn.key)?.let { previous ->
+            previous.lametricIds.forEach { (deviceId, lametricId) ->
+                allDevices.firstOrNull { it.id == deviceId }?.let { device ->
+                    app.deviceSender.dismiss(device, lametricId)
+                }
+            }
+        }
+
+        val appLabel = appLabelFor(sbn.packageName)
+        val frames = Routing.buildFrames(
+            appLabel = appLabel,
+            title = title,
+            text = text,
+            includeAppName = settings.includeAppName,
+            icon = Routing.effectiveIcon(sbn.packageName, settings.appIcons, settings.defaultIcon),
+        )
+
+        val delivered = ConcurrentHashMap<String, String>()
+        for (device in targets) {
+            deliverTo(device, settings, frames)?.let { lametricId ->
+                delivered[device.id] = lametricId
+            }
+        }
+        val createdAt = System.currentTimeMillis()
+        if (delivered.isNotEmpty() || shouldLoop) {
+            active[sbn.key] = ActiveSend(fingerprint, delivered.toMap(), createdAt)
+        }
+        if (shouldLoop) {
+            startRenotifyLoop(
+                key = sbn.key,
+                pkg = sbn.packageName,
+                fingerprint = fingerprint,
+                appLabel = appLabel,
+                title = title,
+                text = text,
+                initialIds = delivered.toMap(),
+                initialDelivered = delivered.isNotEmpty(),
+                createdAtMillis = createdAt,
+            )
+        }
+    }
+
+    /**
+     * Re-sends this notification on the per-app interval until the configured
+     * total is reached or the phone notification is removed (which cancels
+     * the job). Each repeat dismisses this session's previous clock
+     * notification first, so repeats replace rather than stack up in the
+     * device queue. Attempts with no matching device are skipped and do not
+     * count towards a REPEAT_COUNT total.
+     */
+    private fun startRenotifyLoop(
+        key: String,
+        pkg: String,
+        fingerprint: String,
+        appLabel: String,
+        title: String,
+        text: String,
+        initialIds: Map<String, String>,
+        initialDelivered: Boolean,
+        createdAtMillis: Long,
+    ) {
+        renotifyJobs[key]?.cancel()
+        val job = scope.launch {
+            var lastIds = initialIds.toMutableMap()
+            var sentCount = if (initialDelivered) 1 else 0
+            while (isActive) {
+                val settingsNow = app.store.settingsFlow.first()
+                val config = settingsNow.appRenotify[pkg] ?: AppRenotifyConfig()
+                if (!Routing.shouldRenotify(config)) break
+                val total = Routing.renotifyTotalLimit(config)
+                if (total != null && sentCount >= total) break
+
+                delay(config.intervalSeconds.coerceIn(1, 86_400) * 1_000L)
+                if (!isActive) break
+
+                // Re-read after the wait: policy/device edits apply immediately.
+                val fresh = app.store.settingsFlow.first()
+                val freshConfig = fresh.appRenotify[pkg] ?: AppRenotifyConfig()
+                if (!Routing.shouldRenotify(freshConfig)) break
+                val freshTotal = Routing.renotifyTotalLimit(freshConfig)
+                if (freshTotal != null && sentCount >= freshTotal) break
+
+                app.ssidTracker.refresh()
+                val devicesNow = app.store.devicesFlow.first()
+                val targetsNow = Routing.matchingDevices(
+                    devicesNow,
+                    app.ssidTracker.currentSsid.value,
+                    fresh.ignoreSsidRouting,
+                )
+                if (targetsNow.isEmpty()) continue
+
+                lastIds.forEach { (deviceId, lametricId) ->
+                    devicesNow.firstOrNull { it.id == deviceId }?.let { device ->
+                        app.deviceSender.dismiss(device, lametricId)
+                    }
+                }
+
+                val framesNow = Routing.buildFrames(
+                    appLabel = appLabel,
+                    title = title,
+                    text = text,
+                    includeAppName = fresh.includeAppName,
+                    icon = Routing.effectiveIcon(pkg, fresh.appIcons, fresh.defaultIcon),
+                )
+                val nextNumber = sentCount + 1
+                val prefix = if (freshTotal != null) {
+                    "Renotify $nextNumber/$freshTotal"
+                } else {
+                    "Renotify $nextNumber"
+                }
+                val deliveredNow = mutableMapOf<String, String>()
+                for (device in targetsNow) {
+                    deliverTo(device, fresh, framesNow, prefix)?.let { lametricId ->
+                        deliveredNow[device.id] = lametricId
+                    }
+                }
+                if (deliveredNow.isNotEmpty()) {
+                    sentCount++
+                    lastIds = deliveredNow.toMutableMap()
+                    active[key] = ActiveSend(fingerprint, deliveredNow, createdAtMillis)
+                }
+            }
+        }
+        renotifyJobs[key] = job
+        job.invokeOnCompletion { renotifyJobs.remove(key, job) }
+    }
+
+    private suspend fun deliverTo(
+        device: StoredDevice,
+        settings: AppSettings,
+        frames: List<app.lanotify.lametric.Frame>,
+        logPrefix: String = "Sent",
+    ): String? {
+        val outcome = app.deviceSender.sendFrames(device, frames, settings)
+        val message = if (outcome.success) {
+            "$logPrefix to ${device.name} (id=${outcome.lametricId})"
+        } else {
+            "Failed ${device.name}: ${outcome.errorMessage}"
+        }
+        Log.i(TAG, message)
+        runCatching {
+            app.store.addLog(LogEntry(System.currentTimeMillis(), outcome.success, message))
+        }
+        return if (outcome.success) outcome.lametricId else null
+    }
+
+    private fun appLabelFor(pkg: String): String {
+        labelCache[pkg]?.let { return it }
+        val label = try {
+            val pm = packageManager
+            val info = pm.getApplicationInfo(pkg, 0)
+            pm.getApplicationLabel(info).toString()
+        } catch (e: PackageManager.NameNotFoundException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) pkg.substringAfterLast('.') else pkg
+        } catch (e: Exception) {
+            pkg.substringAfterLast('.')
+        }
+        labelCache[pkg] = label
+        return label
+    }
+
+    private companion object {
+        const val TAG = "LaMetricNotify"
+        const val DEBOUNCE_MS = 10_000L
+    }
+}
