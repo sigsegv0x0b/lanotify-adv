@@ -164,6 +164,14 @@ UI automation notes (learned the hard way):
    commit, push.
 5. `gh release create v<version> --title … --notes … app-debug.apk app-release.apk`
    (attach **both** APKs).
+6. **Copy the release APK to Sonia's home dir** (she isn't the build owner, so
+   the home is not writable by Slava; passwordless `sudo` is available):
+   ```bash
+   sudo -n install -m 644 -o sonia -g staff \
+     app/build/outputs/apk/release/app-release.apk \
+     /Users/sonia/lanotify-adv-<version>-release.apk
+   ```
+   Do this every time a release APK is built (not just on tagged releases).
 
 ## Style
 
