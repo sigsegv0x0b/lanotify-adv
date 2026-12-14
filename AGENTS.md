@@ -15,6 +15,8 @@ Two Gradle modules:
   `app/src/main/java/app/lanotify/adv/MainActivity.kt` (single-activity,
   sealed `Screen` navigation). Supporting files:
   - `listener/LaMetricNotificationListenerService.kt` — forwarding + renotify loops
+  - `state/ActiveState.kt` — in-memory registry of active forwarded notifications
+    + renotify jobs (fed by the listener, shown/cleared by the Active tab)
   - `domain/Routing.kt` — **pure** routing/formatting/renotify logic (unit-tested)
   - `data/Store.kt` — DataStore persistence (devices, settings, log)
   - `data/TokenCipher.kt` — Android Keystore AES-GCM token encryption
@@ -140,6 +142,12 @@ UI automation notes (learned the hard way):
 9. **Backup format:** `format = "lanotify-adv-settings"`, bump
    `SettingsTransfer.CURRENT_VERSION` for breaking changes and keep `parse`
    accepting older versions. Import = atomic replace-all (confirm first).
+10. **Activity log:** `LogEntry` lines must include the posted content
+    (`Routing.framesPreview`), source app (label + package), priority actually
+    used (`SendOutcome.priority`), cycles and sound (or `silent`). Clear/read
+    deletions are logged from the listener and from the Active tab's manual
+    Clear / Clear all (which also cancel the renotify job via `ActiveState`).
+    The log is capped at 100 entries; Clear log is in the Home top bar.
 
 ## Testing
 

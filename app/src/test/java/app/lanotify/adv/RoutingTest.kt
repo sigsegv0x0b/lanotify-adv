@@ -76,6 +76,15 @@ class RoutingTest {
     }
 
     @Test
+    fun `frames preview joins frame text for the log`() {
+        val frames = Routing.buildFrames("Telegram", "Hi", "long body", includeAppName = true, icon = "i555")
+        assertEquals("Telegram: Hi — long body", Routing.framesPreview(frames))
+        assertEquals("(no text)", Routing.framesPreview(emptyList()))
+        val long = Routing.framesPreview(listOf(app.lanotify.lametric.Frame("x".repeat(500))), max = 40)
+        assertTrue(long.length <= 40 && long.endsWith("..."))
+    }
+
+    @Test
     fun `truncation bounds long text`() {
         val frames = Routing.buildFrames("App", "t", "x".repeat(500), includeAppName = false, icon = "i1")
         assertTrue(frames[1].text.length <= Routing.MAX_FRAME_TEXT)

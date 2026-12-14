@@ -12,10 +12,10 @@ import app.lanotify.adv.data.AppSettings
 import app.lanotify.adv.data.LogEntry
 import app.lanotify.adv.data.StoredDevice
 import app.lanotify.adv.domain.Routing
+import app.lanotify.adv.state.ActiveNotification
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -42,14 +42,6 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val app: LanotifyApp get() = application as LanotifyApp
 
-    private data class ActiveSend(
-        val fingerprint: String,
-        val lametricIds: Map<String, String>, // deviceId -> lametric notification id
-        val createdAtMillis: Long,
-    )
-
-    private val active = ConcurrentHashMap<String, ActiveSend>()
-    private val renotifyJobs = ConcurrentHashMap<String, Job>()
     private val labelCache = ConcurrentHashMap<String, String>()
 
     override fun onCreate() {
@@ -71,9 +63,8 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         val key = sbn.key
         // Stop any renotify loop for this notification first, even if nothing
         // was ever delivered (e.g. it was waiting for a matching SSID).
-        val renotifyJob = renotifyJobs.remove(key)
-        renotifyJob?.cancel()
-        val removed = active.remove(key) ?: return
+        val hadRenotifyJob = app.activeState.cancelJob(key)
+        val removed = app.activeState.remove(key) ?: return
         // "Cleared or read": user swiped it away (CANCEL*) or opened/read it
         // in the source app (CLICK, or the app cancelling its own seen
         // notification). In those cases the clock copy is always deleted, as
@@ -88,16 +79,35 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
             reason == REASON_ASSISTANT_CANCEL
         scope.launch {
             val settings = app.store.settingsFlow.first()
-            val shouldDelete = settings.dismissOnRemoval || renotifyJob != null || clearedOrRead
+            val shouldDelete = settings.dismissOnRemoval || hadRenotifyJob || clearedOrRead
             if (!shouldDelete) return@launch
             val devices = app.store.devicesFlow.first().associateBy { it.id }
+            val action = when (reason) {
+                REASON_CLICK, REASON_APP_CANCEL, REASON_APP_CANCEL_ALL, REASON_ASSISTANT_CANCEL -> "Read"
+                REASON_CANCEL, REASON_CANCEL_ALL -> "Cleared"
+                else -> "Removed"
+            }
+            val source = buildString {
+                append(removed.sourceLabel.ifBlank { sbn.packageName })
+                if (removed.sourcePackage.isNotBlank()) append(" (").append(removed.sourcePackage).append(")")
+            }
             removed.lametricIds.forEach { (deviceId, lametricId) ->
-                devices[deviceId]?.let { app.deviceSender.dismiss(it, lametricId) }
+                val device = devices[deviceId] ?: return@forEach
+                val dismissed = app.deviceSender.dismiss(device, lametricId)
+                val message = if (dismissed) {
+                    "$action on ${device.name} (id=$lametricId) — $source · ${removed.preview}"
+                } else {
+                    "Failed to $action ${device.name} (id=$lametricId) — $source · ${removed.preview}"
+                }
+                Log.i(TAG, message)
+                runCatching {
+                    app.store.addLog(LogEntry(System.currentTimeMillis(), dismissed, message))
+                }
             }
             Log.i(
                 TAG,
                 "Deleted clock notification for removed ${sbn.packageName} " +
-                    "(reason=$reason, renotify=${renotifyJob != null})",
+                    "(reason=$reason, renotify=$hadRenotifyJob)",
             )
         }
     }
@@ -122,7 +132,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         val fingerprint = title + "|" + text
 
         // Debounce repeated updates of the same notification (e.g. chat apps).
-        active[sbn.key]?.let { existing ->
+        app.activeState.get(sbn.key)?.let { existing ->
             if (existing.fingerprint == fingerprint &&
                 System.currentTimeMillis() - existing.createdAtMillis < DEBOUNCE_MS
             ) {
@@ -144,10 +154,10 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         }
 
         // A changed notification restarts its renotify cycle from scratch.
-        renotifyJobs.remove(sbn.key)?.cancel()
+        app.activeState.cancelJob(sbn.key)
 
         // Replace previous display of this same notification version, if any.
-        active.remove(sbn.key)?.let { previous ->
+        app.activeState.remove(sbn.key)?.let { previous ->
             previous.lametricIds.forEach { (deviceId, lametricId) ->
                 allDevices.firstOrNull { it.id == deviceId }?.let { device ->
                     app.deviceSender.dismiss(device, lametricId)
@@ -166,6 +176,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
 
         // Persist mode shows the message until dismissed on the clock (cycles=0).
         val persist = Routing.isPersistMode(renotifyConfig)
+        val preview = Routing.framesPreview(frames)
         val delivered = ConcurrentHashMap<String, String>()
         for (device in targets) {
             deliverTo(
@@ -173,13 +184,27 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                 settings = settings,
                 frames = frames,
                 cyclesOverride = if (persist) 0 else null,
+                sourceLabel = appLabel,
+                sourcePackage = sbn.packageName,
+                preview = preview,
             )?.let { lametricId ->
                 delivered[device.id] = lametricId
             }
         }
         val createdAt = System.currentTimeMillis()
         if (delivered.isNotEmpty() || shouldLoop) {
-            active[sbn.key] = ActiveSend(fingerprint, delivered.toMap(), createdAt)
+            app.activeState.put(
+                ActiveNotification(
+                    key = sbn.key,
+                    fingerprint = fingerprint,
+                    sourceLabel = appLabel,
+                    sourcePackage = sbn.packageName,
+                    preview = preview,
+                    lametricIds = delivered.toMap(),
+                    createdAtMillis = createdAt,
+                    renotifyLabel = if (shouldLoop) Routing.renotifySummary(renotifyConfig) else null,
+                ),
+            )
         }
         if (shouldLoop) {
             startRenotifyLoop(
@@ -215,7 +240,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         initialDelivered: Boolean,
         createdAtMillis: Long,
     ) {
-        renotifyJobs[key]?.cancel()
+        app.activeState.cancelJob(key)
         val job = scope.launch {
             var lastIds = initialIds.toMutableMap()
             var sentCount = if (initialDelivered) 1 else 0
@@ -265,6 +290,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                     freshTotal != null -> "Renotify $nextNumber/$freshTotal"
                     else -> "Renotify $nextNumber"
                 }
+                val framesPreview = Routing.framesPreview(framesNow)
                 val deliveredNow = mutableMapOf<String, String>()
                 for (device in targetsNow) {
                     deliverTo(
@@ -275,6 +301,9 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                         // Silent refresh that keeps the message on the display (cycles=0).
                         cyclesOverride = if (persistNow) 0 else null,
                         silent = persistNow,
+                        sourceLabel = appLabel,
+                        sourcePackage = pkg,
+                        preview = framesPreview,
                     )?.let { lametricId ->
                         deliveredNow[device.id] = lametricId
                     }
@@ -282,12 +311,22 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                 if (deliveredNow.isNotEmpty()) {
                     sentCount++
                     lastIds = deliveredNow.toMutableMap()
-                    active[key] = ActiveSend(fingerprint, deliveredNow, createdAtMillis)
+                    app.activeState.put(
+                        ActiveNotification(
+                            key = key,
+                            fingerprint = fingerprint,
+                            sourceLabel = appLabel,
+                            sourcePackage = pkg,
+                            preview = framesPreview,
+                            lametricIds = deliveredNow,
+                            createdAtMillis = createdAtMillis,
+                            renotifyLabel = Routing.renotifySummary(freshConfig),
+                        ),
+                    )
                 }
             }
         }
-        renotifyJobs[key] = job
-        job.invokeOnCompletion { renotifyJobs.remove(key, job) }
+        app.activeState.setJob(key, job)
     }
 
     private suspend fun deliverTo(
@@ -297,6 +336,9 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         logPrefix: String = "Sent",
         cyclesOverride: Int? = null,
         silent: Boolean = false,
+        sourceLabel: String = "",
+        sourcePackage: String = "",
+        preview: String = "",
     ): String? {
         val outcome = app.deviceSender.sendFrames(
             device = device,
@@ -305,10 +347,43 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
             cyclesOverride = cyclesOverride,
             silent = silent,
         )
+        // Log line carries: source app, priority actually used, cycles, audio,
+        // and the content posted — plus the device/id.
+        val source = buildString {
+            if (sourceLabel.isNotBlank()) append(sourceLabel)
+            if (sourcePackage.isNotBlank()) {
+                if (isNotEmpty()) append(" ").append("($sourcePackage)") else append(sourcePackage)
+            }
+        }
+        val details = buildString {
+            outcome.priority?.let { append(it.name.lowercase()) }
+            outcome.cycles?.let {
+                if (isNotEmpty()) append(" · ")
+                append("cycles=").append(it)
+            }
+            if (silent) {
+                if (isNotEmpty()) append(" · ")
+                append("silent")
+            } else {
+                outcome.sound?.let {
+                    if (isNotEmpty()) append(" · ")
+                    append("sound=").append(it.id)
+                }
+            }
+            if (preview.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(preview)
+            }
+        }
         val message = if (outcome.success) {
-            "$logPrefix to ${device.name} (id=${outcome.lametricId})"
+            "$logPrefix to ${device.name} (id=${outcome.lametricId})" +
+                (if (source.isNotBlank()) " — $source" else "") +
+                (if (details.isNotBlank()) " — $details" else "")
         } else {
-            "Failed ${device.name}: ${outcome.errorMessage}"
+            "Failed ${device.name}" +
+                (if (source.isNotBlank()) " — $source" else "") +
+                ": ${outcome.errorMessage}" +
+                (if (details.isNotBlank()) " — $details" else "")
         }
         Log.i(TAG, message)
         runCatching {

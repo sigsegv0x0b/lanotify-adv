@@ -87,6 +87,7 @@ import app.lanotify.adv.data.AppRenotifyConfig
 import app.lanotify.adv.data.AppSettings
 import app.lanotify.adv.data.ExportedSettingsFile
 import app.lanotify.adv.data.SettingsTransfer
+import app.lanotify.adv.state.ActiveNotification
 import app.lanotify.adv.data.LogEntry
 import app.lanotify.adv.data.PriorityMode
 import app.lanotify.adv.data.RenotifyMode
@@ -116,6 +117,7 @@ private sealed interface Screen {
     data object Home : Screen
     data object Devices : Screen
     data object Apps : Screen
+    data object Active : Screen
     data object Settings : Screen
     data class DeviceEdit(val deviceId: String?) : Screen
     data class AppDetail(val app: InstalledApp) : Screen
@@ -132,6 +134,9 @@ private fun LanotifyRoot() {
     val settings by app.store.settingsFlow.collectAsState(initial = AppSettings())
     val logs by app.store.logsFlow.collectAsState(initial = emptyList())
     val currentSsid by app.ssidTracker.currentSsid.collectAsState()
+    val activeMap by app.activeState.items.collectAsState(initial = emptyMap())
+    val activeList = activeMap.values.sortedByDescending { it.createdAtMillis }
+    val deviceNames = devices.associate { it.id to it.name }
 
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
 
@@ -196,14 +201,70 @@ private fun LanotifyRoot() {
     fun testDevice(device: StoredDevice) {
         scope.launch {
             val outcome = app.deviceSender.sendTest(device, settings)
+            val details = buildString {
+                outcome.priority?.let { append(it.name.lowercase()) }
+                outcome.cycles?.let {
+                    if (isNotEmpty()) append(" · ")
+                    append("cycles=").append(it)
+                }
+                outcome.sound?.let {
+                    if (isNotEmpty()) append(" · ")
+                    append("sound=").append(it.id)
+                }
+                if (isNotEmpty()) append(" · ")
+                append("LANotify Adv test notification")
+            }
             val message = if (outcome.success) {
-                "Test sent to ${device.name} (id=${outcome.lametricId})"
+                "Test sent to ${device.name} (id=${outcome.lametricId}) — $details"
             } else {
-                "Test to ${device.name} failed: ${outcome.errorMessage}"
+                "Test to ${device.name} failed: ${outcome.errorMessage} — $details"
             }
             app.store.addLog(LogEntry(System.currentTimeMillis(), outcome.success, message))
             showMessage(message)
         }
+    }
+
+    /** Clears the given active notifications from the clocks and stops their loops. */
+    suspend fun clearActiveItems(items: List<ActiveNotification>) {
+        if (items.isEmpty()) return
+        val devicesById = app.store.devices().associateBy { it.id }
+        var cleared = 0
+        var failed = 0
+        for (item in items) {
+            app.activeState.cancelJob(item.key)
+            app.activeState.remove(item.key)
+            for ((deviceId, lametricId) in item.lametricIds) {
+                val device = devicesById[deviceId]
+                if (device == null) {
+                    failed++
+                    app.store.addLog(
+                        LogEntry(
+                            System.currentTimeMillis(),
+                            false,
+                            "Failed to clear (id=$lametricId) — device missing — " +
+                                "${item.sourceLabel} (${item.sourcePackage}) · ${item.preview}",
+                        ),
+                    )
+                    continue
+                }
+                val ok = app.deviceSender.dismiss(device, lametricId)
+                if (ok) cleared++ else failed++
+                val message = if (ok) {
+                    "Cleared ${device.name} (id=$lametricId) — " +
+                        "${item.sourceLabel} (${item.sourcePackage}) · ${item.preview}"
+                } else {
+                    "Failed to clear ${device.name} (id=$lametricId) — " +
+                        "${item.sourceLabel} (${item.sourcePackage}) · ${item.preview}"
+                }
+                app.store.addLog(LogEntry(System.currentTimeMillis(), ok, message))
+            }
+        }
+        showMessage(
+            buildString {
+                append("$cleared cleared")
+                if (failed > 0) append(", $failed failed")
+            },
+        )
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -217,11 +278,24 @@ private fun LanotifyRoot() {
                             Screen.Home -> "LANotify Adv"
                             Screen.Devices -> "LaMetric devices"
                             Screen.Apps -> "Apps to notify for"
+                            Screen.Active -> "Active notifications"
                             Screen.Settings -> "Settings"
                             is Screen.DeviceEdit -> if (s.deviceId == null) "Add device" else "Edit device"
                             is Screen.AppDetail -> "App settings"
                         },
                     )
+                },
+                actions = {
+                    if (screen == Screen.Home) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    app.store.clearLogs()
+                                    showMessage("Log cleared")
+                                }
+                            },
+                        ) { Text("Clear log") }
+                    }
                 },
             )
         },
@@ -232,6 +306,7 @@ private fun LanotifyRoot() {
                         Triple(Screen.Home, "H", "Home"),
                         Triple(Screen.Devices, "D", "Devices"),
                         Triple(Screen.Apps, "A", "Apps"),
+                        Triple(Screen.Active, "N", "Active"),
                         Triple(Screen.Settings, "S", "Settings"),
                     )
                     for ((target, letter, label) in tabs) {
@@ -287,6 +362,17 @@ private fun LanotifyRoot() {
                         scope.launch { app.store.setDeviceEnabled(device.id, enabled) }
                     },
                     onTest = { testDevice(it) },
+                )
+
+                Screen.Active -> ActiveScreen(
+                    active = activeList,
+                    deviceNames = deviceNames,
+                    onClear = { notification ->
+                        scope.launch { clearActiveItems(listOf(notification)) }
+                    },
+                    onClearAll = {
+                        scope.launch { clearActiveItems(activeList) }
+                    },
                 )
 
                 Screen.Apps -> AppsScreen(
@@ -542,6 +628,13 @@ private fun HomeScreen(
 
         item {
             SectionCard("Recent activity") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onClearLogs, enabled = logs.isNotEmpty()) { Text("Clear log") }
+                }
                 if (logs.isEmpty()) {
                     Text("Nothing forwarded yet. Pick apps in the Apps tab, then trigger a notification.")
                 } else {
@@ -550,9 +643,8 @@ private fun HomeScreen(
                             "${formatTime(entry.timestampMillis)}  ${if (entry.success) "OK" else "FAIL"}  ${entry.message}",
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        Spacer(Modifier.height(4.dp))
                     }
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = onClearLogs) { Text("Clear log") }
                 }
             }
         }
@@ -1345,6 +1437,92 @@ private fun AppIcon(packageName: String) {
         contentAlignment = Alignment.Center,
     ) {
         Text(packageName.take(1).uppercase(), style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Active notifications (state)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ActiveScreen(
+    active: List<ActiveNotification>,
+    deviceNames: Map<String, String>,
+    onClear: (ActiveNotification) -> Unit,
+    onClearAll: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            SectionCard("Active on clocks") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${active.size} active notification${if (active.size == 1) "" else "s"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Button(onClick = onClearAll, enabled = active.isNotEmpty()) {
+                        Text("Clear all")
+                    }
+                }
+                if (active.isEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "No active notifications. Forwarded notifications appear here while they are " +
+                            "on a clock (including renotify/persist loops) so you can inspect and clear " +
+                            "them without waiting for them to expire.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
+        items(active, key = { it.key }) { notification ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppIcon(notification.sourcePackage)
+                        Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                            Text(
+                                notification.sourceLabel.ifBlank { notification.sourcePackage },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                notification.sourcePackage,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        TextButton(onClick = { onClear(notification) }) { Text("Clear") }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(notification.preview, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Posted ${formatTime(notification.createdAtMillis)}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (notification.renotifyLabel != null) {
+                        Text(
+                            "Renotify: ${notification.renotifyLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    for ((deviceId, lametricId) in notification.lametricIds) {
+                        Text(
+                            "On ${deviceNames[deviceId] ?: deviceId} (id=$lametricId)",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

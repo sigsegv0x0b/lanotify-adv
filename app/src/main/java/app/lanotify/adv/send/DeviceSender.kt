@@ -18,6 +18,11 @@ data class SendOutcome(
     val deviceName: String,
     val lametricId: String? = null,
     val errorMessage: String? = null,
+    /** Priority actually used for the accepted (or last attempted) send. */
+    val priority: Priority? = null,
+    val cycles: Int? = null,
+    /** Sound sent; null when silent. */
+    val sound: Sound? = null,
 )
 
 /** Translates stored devices/settings into [LaMetricClient] calls. */
@@ -51,30 +56,50 @@ class DeviceSender(
             settings.soundId.trim().ifBlank { null }?.let { Sound(it, settings.soundRepeat.coerceAtLeast(1)) }
         }
         val mode = settings.priorityModeEnum
+        val cyclesValue = (cyclesOverride ?: settings.cycles).coerceIn(0, 99)
 
         fun request(priority: Priority) = NotificationRequest.of(
             frames = frames,
             priority = priority,
-            cycles = (cyclesOverride ?: settings.cycles).coerceIn(0, 99),
+            cycles = cyclesValue,
             sound = sound,
         )
 
+        fun ok(id: String, priority: Priority) = SendOutcome(
+            success = true,
+            deviceName = device.name,
+            lametricId = id,
+            priority = priority,
+            cycles = cyclesValue,
+            sound = sound,
+        )
+
+        fun fail(message: String, priority: Priority?) = SendOutcome(
+            success = false,
+            deviceName = device.name,
+            errorMessage = message,
+            priority = priority,
+            cycles = cyclesValue,
+            sound = sound,
+        )
+
+        val initialPriority = Routing.initialPriority(mode)
         return try {
-            val id = client.sendNotification(config, request(Routing.initialPriority(mode)))
-            SendOutcome(true, device.name, lametricId = id)
+            val id = client.sendNotification(config, request(initialPriority))
+            ok(id, initialPriority)
         } catch (e: LaMetricException.CriticalOnly) {
             if (!Routing.shouldEscalate(mode)) {
-                SendOutcome(false, device.name, errorMessage = "device is screensaver-only (critical required)")
+                fail("device is screensaver-only (critical required)", initialPriority)
             } else {
                 try {
                     val id = client.sendNotification(config, request(Priority.CRITICAL))
-                    SendOutcome(true, device.name, lametricId = id)
+                    ok(id, Priority.CRITICAL)
                 } catch (retryError: Exception) {
-                    SendOutcome(false, device.name, errorMessage = describe(retryError))
+                    fail(describe(retryError), Priority.CRITICAL)
                 }
             }
         } catch (e: Exception) {
-            SendOutcome(false, device.name, errorMessage = describe(e))
+            fail(describe(e), initialPriority)
         }
     }
 

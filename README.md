@@ -56,8 +56,14 @@ right clock, and only on the right Wi-Fi network.
 - **Backup & restore** — export all settings + devices to one JSON file
   (`lanotify-adv-settings-*.json`) and import it back anywhere (see the
   plain-text-token warning below)
-- Delivery log on the Home screen; device tokens encrypted at rest
-  (Android Keystore)
+- **Active notifications tab** — live state of what is currently on the
+  clocks (source app, content, device/id, renotify mode), with per-item
+  **Clear** and **Clear all** buttons that dismiss the clock copy and stop
+  its renotify loop
+- **Rich activity log** on the Home screen — every send shows the content
+  posted, source app (label + package), priority actually used, cycles and
+  sound; clear/read events are logged too, with a **Clear log** button
+- Device tokens encrypted at rest (Android Keystore)
 
 ## Requirements
 

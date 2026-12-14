@@ -132,4 +132,10 @@ object Routing {
 
     fun truncate(value: String, max: Int): String =
         if (value.length <= max) value else value.take((max - 3).coerceAtLeast(1)) + "..."
+
+    /** One-line summary of what is posted to the clock, for the activity log. */
+    fun framesPreview(frames: List<Frame>, max: Int = 90): String {
+        val joined = frames.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString(" — ")
+        return truncate(joined.ifBlank { "(no text)" }, max)
+    }
 }
