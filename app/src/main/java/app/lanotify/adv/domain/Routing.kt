@@ -85,11 +85,23 @@ object Routing {
     fun renotifyTotalLimit(config: AppRenotifyConfig): Int? = when (config.modeEnum) {
         RenotifyMode.OFF -> 1
         RenotifyMode.REPEAT_COUNT -> config.count.coerceAtLeast(1)
-        RenotifyMode.UNTIL_CLEARED -> null
+        RenotifyMode.UNTIL_CLEARED, RenotifyMode.PERSIST_UNTIL_CLEARED -> null
     }
 
     fun shouldRenotify(config: AppRenotifyConfig): Boolean =
         renotifyTotalLimit(config).let { it == null || it > 1 }
+
+    fun isPersistMode(config: AppRenotifyConfig): Boolean =
+        config.modeEnum == RenotifyMode.PERSIST_UNTIL_CLEARED
+
+    /** Refresh interval for persist mode — safely under the device's ~2 minute notification expiry. */
+    const val PERSIST_REFRESH_SECONDS = 90
+
+    /** How long the loop waits before the next refresh/send for this config. */
+    fun loopDelaySeconds(config: AppRenotifyConfig): Int = when (config.modeEnum) {
+        RenotifyMode.PERSIST_UNTIL_CLEARED -> PERSIST_REFRESH_SECONDS
+        else -> config.intervalSeconds.coerceIn(1, 86_400)
+    }
 
     fun formatInterval(seconds: Int): String {
         val s = seconds.coerceAtLeast(0)
@@ -104,6 +116,8 @@ object Routing {
                 "${cfg.count.coerceAtLeast(1)}× every ${formatInterval(cfg.intervalSeconds)}"
             RenotifyMode.UNTIL_CLEARED ->
                 "Until cleared · every ${formatInterval(cfg.intervalSeconds)}"
+            RenotifyMode.PERSIST_UNTIL_CLEARED ->
+                "Persist until cleared/read"
         }
     }
 

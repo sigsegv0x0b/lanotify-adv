@@ -124,6 +124,11 @@ UI automation notes (learned the hard way):
 6. **Frames ≠ notifications.** Frames are pages of one clock notification;
    each phone alert is a separate POST. Renotify repeats are separate POSTs
    (previous repeat dismissed first). Don't merge apps into one payload.
+   **Persist mode** (`PERSIST_UNTIL_CLEARED`) sends `cycles: 0` and a *silent*
+   refresh every `Routing.PERSIST_REFRESH_SECONDS` (90 s) because the device
+   expires notifications ~2 min after creation even with `cycles: 0`
+   (measured; expiry applies to the queued entry — the display shows the
+   cycles=0 message until dismissed/expired).
 7. **Delete on clear/read:** removal reasons Click/Cancel/AppCancel/
    AssistantCancel always delete the clock copy; other reasons defer to the
    global setting; an active renotify loop always deletes. Debounce

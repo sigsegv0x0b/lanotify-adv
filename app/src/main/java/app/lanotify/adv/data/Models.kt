@@ -19,7 +19,20 @@ data class StoredDevice(
 
 enum class PriorityMode { AUTO, INFO_ONLY, CRITICAL_ONLY }
 
-enum class RenotifyMode { OFF, REPEAT_COUNT, UNTIL_CLEARED }
+enum class RenotifyMode {
+    OFF,
+    REPEAT_COUNT,
+
+    /** Re-alerts on the interval until the phone notification is cleared/read. */
+    UNTIL_CLEARED,
+
+    /**
+     * Keeps the message on the clock display until the phone notification is
+     * cleared/read: cycles=0 ("until dismissed") plus a silent refresh before
+     * the device's ~2 minute notification expiry. Alerts once on arrival.
+     */
+    PERSIST_UNTIL_CLEARED,
+}
 
 /**
  * Per-app renotify policy: how many times a notification is (re)sent to the

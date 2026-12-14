@@ -1200,6 +1200,23 @@ private fun AppDetailScreen(
                     )
                     Text("Keep repeating until cleared/read")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = mode == RenotifyMode.PERSIST_UNTIL_CLEARED,
+                        onClick = { mode = RenotifyMode.PERSIST_UNTIL_CLEARED },
+                        enabled = canConfigure,
+                    )
+                    Text("Persist on clock until cleared/read")
+                }
+                if (mode == RenotifyMode.PERSIST_UNTIL_CLEARED) {
+                    Text(
+                        "Stays on the display without repeated sound: the clock keeps a " +
+                            "cycles=0 notification and the app silently refreshes it every " +
+                            "${Routing.PERSIST_REFRESH_SECONDS}s (before the device's ~2 min expiry). " +
+                            "Deleted when you clear or read the phone notification.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
 
                 if (mode == RenotifyMode.REPEAT_COUNT) {
                     Spacer(Modifier.height(8.dp))
@@ -1217,7 +1234,7 @@ private fun AppDetailScreen(
                     )
                 }
 
-                if (mode != RenotifyMode.OFF) {
+                if (mode == RenotifyMode.REPEAT_COUNT || mode == RenotifyMode.UNTIL_CLEARED) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = intervalText,
@@ -1276,7 +1293,8 @@ private fun AppDetailScreen(
                             "Icon IDs are letters/digits only (e.g. i555, a13710)"
                         mode == RenotifyMode.REPEAT_COUNT && (countValue == null || countValue !in 2..20) ->
                             "Total times must be between 2 and 20 (including the first notification)"
-                        mode != RenotifyMode.OFF && (intervalSeconds == null || intervalSeconds !in 5..86_400) ->
+                        mode != RenotifyMode.OFF && mode != RenotifyMode.PERSIST_UNTIL_CLEARED &&
+                            (intervalSeconds == null || intervalSeconds !in 5..86_400) ->
                             "Interval must be between 5 seconds and 24 hours"
                         else -> null
                     }
@@ -1291,7 +1309,7 @@ private fun AppDetailScreen(
                                 AppRenotifyConfig(
                                     mode = mode.name,
                                     count = countValue ?: 3,
-                                    intervalSeconds = intervalSeconds!!,
+                                    intervalSeconds = intervalSeconds ?: storedSeconds,
                                 )
                             },
                         )

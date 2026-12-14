@@ -38,16 +38,24 @@ class DeviceSender(
         device: StoredDevice,
         frames: List<Frame>,
         settings: AppSettings,
+        /** Overrides the global cycles setting (persist mode uses 0 = until dismissed). */
+        cyclesOverride: Int? = null,
+        /** Suppresses the sound (silent persist refreshes). */
+        silent: Boolean = false,
     ): SendOutcome {
         val config = deviceConfig(device)
             ?: return SendOutcome(false, device.name, errorMessage = "stored token cannot be decrypted")
-        val sound = settings.soundId.trim().ifBlank { null }?.let { Sound(it, settings.soundRepeat.coerceAtLeast(1)) }
+        val sound = if (silent) {
+            null
+        } else {
+            settings.soundId.trim().ifBlank { null }?.let { Sound(it, settings.soundRepeat.coerceAtLeast(1)) }
+        }
         val mode = settings.priorityModeEnum
 
         fun request(priority: Priority) = NotificationRequest.of(
             frames = frames,
             priority = priority,
-            cycles = settings.cycles.coerceIn(0, 99),
+            cycles = (cyclesOverride ?: settings.cycles).coerceIn(0, 99),
             sound = sound,
         )
 

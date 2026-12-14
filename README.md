@@ -43,8 +43,10 @@ right clock, and only on the right Wi-Fi network.
   - **LaMetric icon override** per app (any gallery ID, with fetched-and-cached
     preview thumbnails; blank = global default)
   - **Renotify policy** per app: notify once, repeat N times every X
-    (seconds/minutes), or keep repeating **until cleared/read**. Each repeat
-    is a fresh clock notification (the previous repeat is dismissed first)
+    (seconds/minutes), keep re-alerting **until cleared/read**, or **persist on
+    the clock until cleared/read** (the message stays displayed with `cycles: 0`
+    and is silently refreshed every 90 s before the device's ~2 min expiry —
+    alerts once on arrival, no repeated sound)
 - **Delete on clear/read** — repeats stop and the clock copy is removed when
   the phone notification is swiped away or opened/read in its app
 - **Battery exemption request** — one tap asks Android to ignore battery

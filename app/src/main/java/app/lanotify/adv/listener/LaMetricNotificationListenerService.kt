@@ -164,9 +164,16 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
             icon = Routing.effectiveIcon(sbn.packageName, settings.appIcons, settings.defaultIcon),
         )
 
+        // Persist mode shows the message until dismissed on the clock (cycles=0).
+        val persist = Routing.isPersistMode(renotifyConfig)
         val delivered = ConcurrentHashMap<String, String>()
         for (device in targets) {
-            deliverTo(device, settings, frames)?.let { lametricId ->
+            deliverTo(
+                device = device,
+                settings = settings,
+                frames = frames,
+                cyclesOverride = if (persist) 0 else null,
+            )?.let { lametricId ->
                 delivered[device.id] = lametricId
             }
         }
@@ -219,7 +226,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                 val total = Routing.renotifyTotalLimit(config)
                 if (total != null && sentCount >= total) break
 
-                delay(config.intervalSeconds.coerceIn(1, 86_400) * 1_000L)
+                delay(Routing.loopDelaySeconds(config) * 1_000L)
                 if (!isActive) break
 
                 // Re-read after the wait: policy/device edits apply immediately.
@@ -251,15 +258,24 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                     includeAppName = fresh.includeAppName,
                     icon = Routing.effectiveIcon(pkg, fresh.appIcons, fresh.defaultIcon),
                 )
+                val persistNow = Routing.isPersistMode(freshConfig)
                 val nextNumber = sentCount + 1
-                val prefix = if (freshTotal != null) {
-                    "Renotify $nextNumber/$freshTotal"
-                } else {
-                    "Renotify $nextNumber"
+                val prefix = when {
+                    persistNow -> "Persist refresh"
+                    freshTotal != null -> "Renotify $nextNumber/$freshTotal"
+                    else -> "Renotify $nextNumber"
                 }
                 val deliveredNow = mutableMapOf<String, String>()
                 for (device in targetsNow) {
-                    deliverTo(device, fresh, framesNow, prefix)?.let { lametricId ->
+                    deliverTo(
+                        device = device,
+                        settings = fresh,
+                        frames = framesNow,
+                        logPrefix = prefix,
+                        // Silent refresh that keeps the message on the display (cycles=0).
+                        cyclesOverride = if (persistNow) 0 else null,
+                        silent = persistNow,
+                    )?.let { lametricId ->
                         deliveredNow[device.id] = lametricId
                     }
                 }
@@ -279,8 +295,16 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         settings: AppSettings,
         frames: List<app.lanotify.lametric.Frame>,
         logPrefix: String = "Sent",
+        cyclesOverride: Int? = null,
+        silent: Boolean = false,
     ): String? {
-        val outcome = app.deviceSender.sendFrames(device, frames, settings)
+        val outcome = app.deviceSender.sendFrames(
+            device = device,
+            frames = frames,
+            settings = settings,
+            cyclesOverride = cyclesOverride,
+            silent = silent,
+        )
         val message = if (outcome.success) {
             "$logPrefix to ${device.name} (id=${outcome.lametricId})"
         } else {

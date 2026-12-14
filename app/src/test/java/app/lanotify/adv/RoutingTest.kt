@@ -126,6 +126,15 @@ class RoutingTest {
         )
         assertEquals("90s", Routing.formatInterval(90))
         assertEquals("2m", Routing.formatInterval(120))
+
+        val persist = AppRenotifyConfig(mode = RenotifyMode.PERSIST_UNTIL_CLEARED.name, intervalSeconds = 5)
+        assertEquals(null, Routing.renotifyTotalLimit(persist))
+        assertTrue(Routing.shouldRenotify(persist))
+        assertTrue(Routing.isPersistMode(persist))
+        assertFalse(Routing.isPersistMode(AppRenotifyConfig(mode = RenotifyMode.UNTIL_CLEARED.name)))
+        assertEquals(Routing.PERSIST_REFRESH_SECONDS, Routing.loopDelaySeconds(persist))
+        assertEquals(5, Routing.loopDelaySeconds(AppRenotifyConfig(mode = RenotifyMode.UNTIL_CLEARED.name, intervalSeconds = 5)))
+        assertEquals("Persist until cleared/read", Routing.renotifySummary(persist))
     }
 
     @Test
