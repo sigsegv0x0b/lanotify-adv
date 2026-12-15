@@ -94,6 +94,7 @@ import app.lanotify.adv.data.PriorityMode
 import app.lanotify.adv.data.RenotifyMode
 import app.lanotify.adv.data.StoredDevice
 import app.lanotify.adv.domain.Routing
+import app.lanotify.adv.ui.AppPixelIconPreview
 import app.lanotify.adv.ui.LaMetricIconPreview
 import app.lanotify.lametric.Transport
 import kotlinx.coroutines.Dispatchers
@@ -532,16 +533,19 @@ private fun LanotifyRoot() {
                             val pkg = current.app.packageName
                             val existing = app.store.settings().appIconArt[pkg]
                             if (force || existing.isNullOrBlank()) {
-                                val generated = withContext(Dispatchers.IO) {
-                                    AppIconArt.generate(context.applicationContext, pkg)
+                                val result = withContext(Dispatchers.IO) {
+                                    AppIconArt.generateResult(context.applicationContext, pkg)
                                 }
-                                if (generated != null) {
+                                result.onSuccess { generated ->
                                     app.store.updateSettings { s ->
                                         s.copy(appIconArt = s.appIconArt + (pkg to generated))
                                     }
                                     if (force) showMessage("App icon regenerated")
-                                } else if (force) {
-                                    showMessage("Could not generate app icon")
+                                }.onFailure { e ->
+                                    showMessage(
+                                        "Could not generate app icon: " +
+                                            (e.message ?: e.javaClass.simpleName),
+                                    )
                                 }
                             }
                         }
@@ -1398,10 +1402,18 @@ private fun AppDetailScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.size(12.dp))
-                    LaMetricIconPreview(
-                        code = if (useAppIcon) appIconArt.orEmpty() else iconText.ifBlank { defaultIcon },
-                        modifier = Modifier.size(52.dp),
-                    )
+                    if (useAppIcon) {
+                        AppIconPreviewMulti(
+                            appIconArt = appIconArt,
+                            packageName = pkg,
+                            modifier = Modifier.size(52.dp),
+                        )
+                    } else {
+                        LaMetricIconPreview(
+                            code = iconText.ifBlank { defaultIcon },
+                            modifier = Modifier.size(52.dp),
+                        )
+                    }
                 }
                 Text(
                     "Currently used if blank: ${defaultIcon.ifBlank { "none" }}. " +
@@ -1410,8 +1422,9 @@ private fun AppDetailScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    LaMetricIconPreview(
-                        code = appIconArt.orEmpty(),
+                    AppIconPreviewMulti(
+                        appIconArt = appIconArt,
+                        packageName = pkg,
                         modifier = Modifier.size(52.dp),
                     )
                     Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -1678,6 +1691,16 @@ private fun AppDetailScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Save app settings") }
         }
+    }
+}
+
+/** Shows the cached pixel-art data URI if available, else generates a live preview (never a "?"). */
+@Composable
+private fun AppIconPreviewMulti(appIconArt: String?, packageName: String, modifier: Modifier) {
+    if (!appIconArt.isNullOrBlank()) {
+        LaMetricIconPreview(code = appIconArt, modifier = modifier)
+    } else {
+        AppPixelIconPreview(packageName = packageName, modifier = modifier)
     }
 }
 

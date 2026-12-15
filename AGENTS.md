@@ -60,6 +60,15 @@ Common commands:
 Long builds may be moved to the background by the harness — don't poll;
 wait for the completion notification.
 
+## Test devices — emulator only by default
+
+- **Always test on the emulator** (`Pixel_8_API_35`, below).
+- **Never use the physical S25 Ultra for testing unless the user explicitly
+  says “check on the phone”** in that request. It is reachable over wireless
+  adb at **`192.168.10.190:38359`** (before installing there, check the
+  installed variant/signature: a debug/release mismatch requires uninstalling
+  and wipes data; prefer `adb install -r` only if the same key signed it).
+
 ## Emulator (detached — important)
 
 Launch **detached** so it survives shell-session cleanup:
