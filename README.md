@@ -41,7 +41,11 @@ right clock, and only on the right Wi-Fi network.
 - **Per-app settings on one screen** (tap an app in the list):
   - forwarding on/off
   - **LaMetric icon override** per app (any gallery ID, with fetched-and-cached
-    preview thumbnails; blank = global default)
+    preview thumbnails; blank = global default) — or **App icon (pixel art)**:
+    the app converts the source app's own Android icon into an 8×8 PNG
+    (area-downsampled, saturation/contrast boosted for the LED matrix), sends
+    it inline as a base64 data URI, caches it in settings so it is generated
+    once, and offers a **Refresh app icon** button to regenerate it
   - **Renotify policy** per app: notify once, repeat N times every X
     (seconds/minutes), keep re-alerting **until cleared/read**, or **persist on
     the clock until cleared/read** (the message stays displayed with `cycles: 0`

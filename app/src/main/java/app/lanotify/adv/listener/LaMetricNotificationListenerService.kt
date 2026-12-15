@@ -12,6 +12,7 @@ import app.lanotify.adv.data.AppSettings
 import app.lanotify.adv.data.LogEntry
 import app.lanotify.adv.data.StoredDevice
 import app.lanotify.adv.domain.Routing
+import app.lanotify.adv.icons.AppIconArt
 import app.lanotify.adv.state.ActiveNotification
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -172,7 +173,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
             title = title,
             text = text,
             includeAppName = settings.includeAppName,
-            icon = Routing.effectiveIcon(sbn.packageName, settings.appIcons, settings.defaultIcon),
+            icon = resolveIcon(settings, sbn.packageName),
         )
 
         // Persist mode shows the message until dismissed on the clock (cycles=0).
@@ -283,7 +284,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                     title = title,
                     text = text,
                     includeAppName = fresh.includeAppName,
-                    icon = Routing.effectiveIcon(pkg, fresh.appIcons, fresh.defaultIcon),
+                    icon = resolveIcon(fresh, pkg),
                 )
                 val persistNow = Routing.isPersistMode(freshConfig)
                 val nextNumber = sentCount + 1
@@ -404,6 +405,25 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
             }
         }
         return if (outcome.success) outcome.lametricId else null
+    }
+
+    /**
+     * Resolves the LaMetric icon for [pkg]: a gallery id, or the app's own
+     * Android icon converted to 8x8 pixel art when the per-app choice is
+     * `Routing.APP_ICON_SENTINEL`. Generated art is cached in settings
+     * (`appIconArt`) so it is only computed once (until "Refresh app icon").
+     */
+    private suspend fun resolveIcon(settings: AppSettings, pkg: String): String {
+        val choice = Routing.effectiveIcon(pkg, settings.appIcons, settings.defaultIcon)
+        if (!Routing.isAppIconChoice(choice)) return choice
+        settings.appIconArt[pkg]?.takeIf { it.isNotBlank() }?.let { return it }
+        val generated = AppIconArt.generate(applicationContext, pkg)
+        val fallback = settings.defaultIcon.takeUnless { Routing.isAppIconChoice(it) }.orEmpty()
+        if (generated == null) return fallback
+        runCatching {
+            app.store.updateSettings { s -> s.copy(appIconArt = s.appIconArt + (pkg to generated)) }
+        }
+        return generated
     }
 
     private fun appLabelFor(pkg: String): String {

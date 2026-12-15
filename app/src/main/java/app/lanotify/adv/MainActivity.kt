@@ -87,6 +87,7 @@ import app.lanotify.adv.data.AppRenotifyConfig
 import app.lanotify.adv.data.AppSettings
 import app.lanotify.adv.data.ExportedSettingsFile
 import app.lanotify.adv.data.SettingsTransfer
+import app.lanotify.adv.icons.AppIconArt
 import app.lanotify.adv.state.ActiveNotification
 import app.lanotify.adv.data.LogEntry
 import app.lanotify.adv.data.PriorityMode
@@ -239,7 +240,18 @@ private fun LanotifyRoot() {
                 showMessage("No enabled device matches the current network")
                 return@launch
             }
-            val icon = iconText.trim().ifBlank { null } ?: currentSettings.defaultIcon
+            val choice = iconText.trim().ifBlank { null } ?: currentSettings.defaultIcon
+            val icon = if (Routing.isAppIconChoice(choice)) {
+                currentSettings.appIconArt[appInfo.packageName]?.takeIf { it.isNotBlank() }
+                    ?: AppIconArt.generate(context.applicationContext, appInfo.packageName)?.also { generated ->
+                        app.store.updateSettings { s ->
+                            s.copy(appIconArt = s.appIconArt + (appInfo.packageName to generated))
+                        }
+                    }
+                    ?: ""
+            } else {
+                choice
+            }
             val frames = Routing.buildFrames(
                 appLabel = appInfo.label,
                 title = "Test notification",
@@ -510,10 +522,30 @@ private fun LanotifyRoot() {
                     iconOverride = settings.appIcons[current.app.packageName],
                     defaultIcon = settings.defaultIcon,
                     renotify = settings.appRenotify[current.app.packageName],
+                    appIconArt = settings.appIconArt[current.app.packageName],
                     blinkOverride = settings.appBlink[current.app.packageName],
                     globalBlinkCount = settings.blinkCount,
                     isOwnPackage = current.app.packageName == context.packageName,
                     onBack = { screen = Screen.Apps },
+                    onRefreshAppIcon = { force ->
+                        scope.launch {
+                            val pkg = current.app.packageName
+                            val existing = app.store.settings().appIconArt[pkg]
+                            if (force || existing.isNullOrBlank()) {
+                                val generated = withContext(Dispatchers.IO) {
+                                    AppIconArt.generate(context.applicationContext, pkg)
+                                }
+                                if (generated != null) {
+                                    app.store.updateSettings { s ->
+                                        s.copy(appIconArt = s.appIconArt + (pkg to generated))
+                                    }
+                                    if (force) showMessage("App icon regenerated")
+                                } else if (force) {
+                                    showMessage("Could not generate app icon")
+                                }
+                            }
+                        }
+                    },
                     onTest = { iconText, blinkCount -> sendAppTest(current.app, iconText, blinkCount) },
                     onSave = { pkg, forwarding, iconId, renotifyConfig, blinkOverrideOut ->
                         scope.launch {
@@ -1187,7 +1219,11 @@ private fun AppsScreen(
                             if (!isOwn && appInfo.androidEnabled) {
                                 val overrideIcon = appIcons[appInfo.packageName]?.trim()?.ifBlank { null }
                                 Text(
-                                    "LaMetric icon: ${overrideIcon ?: "default"}",
+                                    "LaMetric icon: " + when {
+                                        overrideIcon == null -> "default"
+                                        Routing.isAppIconChoice(overrideIcon) -> "app icon (pixel art)"
+                                        else -> overrideIcon
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                                 Text(
@@ -1225,10 +1261,12 @@ private fun AppDetailScreen(
     iconOverride: String?,
     defaultIcon: String,
     renotify: AppRenotifyConfig?,
+    appIconArt: String?,
     blinkOverride: Int?,
     globalBlinkCount: Int,
     isOwnPackage: Boolean,
     onBack: () -> Unit,
+    onRefreshAppIcon: (Boolean) -> Unit,
     onTest: (String, Int) -> Unit,
     onSave: (String, Boolean, String?, AppRenotifyConfig?, Int?) -> Unit,
 ) {
@@ -1236,7 +1274,14 @@ private fun AppDetailScreen(
     val canConfigure = !isOwnPackage && appInfo.androidEnabled
 
     var forwarding by remember(pkg, selected) { mutableStateOf(selected) }
-    var iconText by remember(pkg, iconOverride) { mutableStateOf(iconOverride?.trim().orEmpty()) }
+    var useAppIcon by remember(pkg, iconOverride) { mutableStateOf(Routing.isAppIconChoice(iconOverride)) }
+    var iconText by remember(pkg, iconOverride) {
+        mutableStateOf(if (Routing.isAppIconChoice(iconOverride)) "" else iconOverride?.trim().orEmpty())
+    }
+    // Generate (and cache) the pixel art the first time "App icon" is selected.
+    LaunchedEffect(pkg, useAppIcon, appIconArt) {
+        if (useAppIcon && appIconArt.isNullOrBlank()) onRefreshAppIcon(false)
+    }
     var mode by remember(pkg, renotify) { mutableStateOf(renotify?.modeEnum ?: RenotifyMode.OFF) }
     var countText by remember(pkg, renotify) { mutableStateOf((renotify?.count ?: 3).toString()) }
     val storedSeconds = renotify?.intervalSeconds ?: 60
@@ -1292,7 +1337,12 @@ private fun AppDetailScreen(
 
         item {
             OutlinedButton(
-                onClick = { onTest(iconText.trim(), currentBlinkCount()) },
+                onClick = {
+                    onTest(
+                        if (useAppIcon) Routing.APP_ICON_SENTINEL else iconText.trim(),
+                        currentBlinkCount(),
+                    )
+                },
                 enabled = canConfigure,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Send test notification") }
@@ -1331,12 +1381,17 @@ private fun AppDetailScreen(
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
-                        value = iconText,
+                        value = if (useAppIcon) "" else iconText,
                         onValueChange = {
+                            useAppIcon = false
                             iconText = it
                             error = null
                         },
-                        label = { Text("Icon ID (blank = use default)") },
+                        label = {
+                            Text(
+                                if (useAppIcon) "Using app icon" else "Icon ID (blank = use default)",
+                            )
+                        },
                         singleLine = true,
                         enabled = canConfigure,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
@@ -1344,7 +1399,7 @@ private fun AppDetailScreen(
                     )
                     Spacer(Modifier.size(12.dp))
                     LaMetricIconPreview(
-                        code = iconText.ifBlank { defaultIcon },
+                        code = if (useAppIcon) appIconArt.orEmpty() else iconText.ifBlank { defaultIcon },
                         modifier = Modifier.size(52.dp),
                     )
                 }
@@ -1354,10 +1409,44 @@ private fun AppDetailScreen(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LaMetricIconPreview(
+                        code = appIconArt.orEmpty(),
+                        modifier = Modifier.size(52.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text("App icon (pixel art)", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "${appInfo.label}'s own Android icon converted to 8×8 pixels for the clock.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (useAppIcon) {
+                        Text("Selected", style = MaterialTheme.typography.labelMedium)
+                    } else {
+                        TextButton(
+                            onClick = {
+                                useAppIcon = true
+                                error = null
+                                onRefreshAppIcon(false)
+                            },
+                            enabled = canConfigure,
+                        ) { Text("Use") }
+                    }
+                }
+                if (useAppIcon) {
+                    OutlinedButton(
+                        onClick = { onRefreshAppIcon(true) },
+                        enabled = canConfigure,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Refresh app icon") }
+                }
+                Spacer(Modifier.height(8.dp))
                 Text("Presets", fontWeight = FontWeight.SemiBold)
                 for ((id, label) in presets) {
                     TextButton(
                         onClick = {
+                            useAppIcon = false
                             iconText = id
                             error = null
                         },
@@ -1550,7 +1639,8 @@ private fun AppDetailScreen(
                     val intervalSeconds = intervalValue?.let { if (minutesUnit) it * 60 else it }
                     val countValue = countText.toIntOrNull()
                     error = when {
-                        trimmedIcon.isNotEmpty() && !trimmedIcon.matches(Regex("^[A-Za-z0-9]+$")) ->
+                        !useAppIcon && trimmedIcon.isNotEmpty() &&
+                            !trimmedIcon.matches(Regex("^[A-Za-z0-9]+$")) ->
                             "Icon IDs are letters/digits only (e.g. i555, a13710)"
                         mode == RenotifyMode.REPEAT_COUNT && (countValue == null || countValue !in 2..20) ->
                             "Total times must be between 2 and 20 (including the first notification)"
@@ -1567,7 +1657,7 @@ private fun AppDetailScreen(
                         onSave(
                             pkg,
                             forwarding,
-                            trimmedIcon.ifBlank { null },
+                            if (useAppIcon) Routing.APP_ICON_SENTINEL else trimmedIcon.ifBlank { null },
                             if (mode == RenotifyMode.OFF) {
                                 null
                             } else {

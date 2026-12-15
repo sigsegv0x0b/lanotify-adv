@@ -53,8 +53,14 @@ data class AppRenotifyConfig(
 @Serializable
 data class AppSettings(
     val selectedPackages: List<String> = emptyList(),
-    /** Per-package LaMetric icon overrides (package -> icon id). Absent = use [defaultIcon]. */
+    /**
+     * Per-package LaMetric icon overrides (package -> icon id or the
+     * [app.lanotify.adv.domain.Routing.APP_ICON_SENTINEL] pixel-art marker).
+     * Absent = use [defaultIcon].
+     */
     val appIcons: Map<String, String> = emptyMap(),
+    /** Cached generated pixel-art data URIs for apps using the "APP_ICON" choice. */
+    val appIconArt: Map<String, String> = emptyMap(),
     /** Per-package renotify policies. Absent = notify once (no repeats). */
     val appRenotify: Map<String, AppRenotifyConfig> = emptyMap(),
     /** Global blink-alert count per notification (0 = off). */

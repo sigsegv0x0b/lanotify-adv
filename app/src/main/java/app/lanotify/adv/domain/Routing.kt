@@ -74,6 +74,11 @@ object Routing {
         return frames
     }
 
+    /** Special icon choice: use the source app's own Android icon converted to 8x8 pixel art. */
+    const val APP_ICON_SENTINEL = "APP_ICON"
+
+    fun isAppIconChoice(icon: String?): Boolean = icon?.trim() == APP_ICON_SENTINEL
+
     /** Icon for a package: per-app override if set (non-blank), else the global default. */
     fun effectiveIcon(packageName: String, appIcons: Map<String, String>, defaultIcon: String): String =
         appIcons[packageName]?.trim()?.ifBlank { null } ?: defaultIcon

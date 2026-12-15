@@ -160,6 +160,18 @@ class RoutingTest {
     }
 
     @Test
+    fun `app icon choice uses sentinel per app over default`() {
+        assertEquals(
+            Routing.APP_ICON_SENTINEL,
+            Routing.effectiveIcon("com.a", mapOf("com.a" to Routing.APP_ICON_SENTINEL), "i555"),
+        )
+        assertEquals("i555", Routing.effectiveIcon("com.b", mapOf("com.a" to Routing.APP_ICON_SENTINEL), "i555"))
+        assertTrue(Routing.isAppIconChoice(Routing.APP_ICON_SENTINEL))
+        assertFalse(Routing.isAppIconChoice("i555"))
+        assertFalse(Routing.isAppIconChoice(null))
+    }
+
+    @Test
     fun `priority policy`() {
         assertEquals(Priority.INFO, Routing.initialPriority(PriorityMode.AUTO))
         assertEquals(Priority.INFO, Routing.initialPriority(PriorityMode.INFO_ONLY))

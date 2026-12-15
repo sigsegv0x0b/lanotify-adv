@@ -24,6 +24,8 @@ Two Gradle modules:
   - `wifi/SsidTracker.kt` — SSID tracking
   - `send/DeviceSender.kt` — stored-device → `LaMetricClient` translation + priority escalation
   - `icons/IconCache.kt` / `IconUrls.kt` — LaMetric icon preview fetch + disk cache
+  - `icons/PixArt.kt` / `AppIconArt.kt` — pure 8×8 downsampler + Android app
+    icon → PNG data-URI generator (for the per-app "App icon" icon choice)
   - `battery/BatteryExemption.kt` — ignore-battery-optimizations request
 
 ## Build environment (this machine — Slava's Mac)
@@ -154,7 +156,14 @@ UI automation notes (learned the hard way):
 11. **Per-app Test button:** in `AppDetailScreen` — sends a sample using the
     screen's currently selected icon/blink values via `sendAppTest` to
     SSID-matching devices, logs it, and blinks if enabled.
-12. **Activity log:** `LogEntry` lines must include the posted content
+12. **App icon pixel art:** per-app `appIcons[pkg] = Routing.APP_ICON_SENTINEL`
+    (`"APP_ICON"`) means convert the app's own Android icon. `AppIconArt.generate`
+    renders 64×64 (opaque black backdrop), `PixArt.downsample` box-averages to
+    8×8 with saturation/contrast boost, encodes PNG as `data:image/png;base64,…`.
+    Cache the result in `AppSettings.appIconArt[pkg]` (generated once; listener
+    or `sendAppTest` generates on miss; UI "Refresh app icon" forces regen).
+    `LaMetricIconPreview` renders both gallery codes and data URIs.
+13. **Activity log:** `LogEntry` lines must include the posted content
     (`Routing.framesPreview`), source app (label + package), priority actually
     used (`SendOutcome.priority`), cycles and sound (or `silent`). Clear/read
     deletions are logged from the listener and from the Active tab's manual
