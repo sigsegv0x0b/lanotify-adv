@@ -146,6 +146,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         val targets = Routing.matchingDevices(allDevices, currentSsid, settings.ignoreSsidRouting)
         val renotifyConfig = settings.appRenotify[sbn.packageName] ?: AppRenotifyConfig()
         val shouldLoop = Routing.shouldRenotify(renotifyConfig)
+        val blinkCount = Routing.blinkCountFor(sbn.packageName, settings.appBlink, settings.blinkCount)
         if (targets.isEmpty()) {
             Log.i(TAG, "no matching device for ${sbn.packageName} (ssid=${currentSsid ?: "unknown"})")
             if (!shouldLoop) return
@@ -187,6 +188,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                 sourceLabel = appLabel,
                 sourcePackage = sbn.packageName,
                 preview = preview,
+                blinkCount = blinkCount,
             )?.let { lametricId ->
                 delivered[device.id] = lametricId
             }
@@ -291,6 +293,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                     else -> "Renotify $nextNumber"
                 }
                 val framesPreview = Routing.framesPreview(framesNow)
+                val blinkCountNow = Routing.blinkCountFor(pkg, fresh.appBlink, fresh.blinkCount)
                 val deliveredNow = mutableMapOf<String, String>()
                 for (device in targetsNow) {
                     deliverTo(
@@ -304,6 +307,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
                         sourceLabel = appLabel,
                         sourcePackage = pkg,
                         preview = framesPreview,
+                        blinkCount = blinkCountNow,
                     )?.let { lametricId ->
                         deliveredNow[device.id] = lametricId
                     }
@@ -339,6 +343,7 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         sourceLabel: String = "",
         sourcePackage: String = "",
         preview: String = "",
+        blinkCount: Int = 0,
     ): String? {
         val outcome = app.deviceSender.sendFrames(
             device = device,
@@ -388,6 +393,15 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         Log.i(TAG, message)
         runCatching {
             app.store.addLog(LogEntry(System.currentTimeMillis(), outcome.success, message))
+        }
+        if (outcome.success && !silent && blinkCount > 0) {
+            // Fire-and-forget so the slow brightness blink does not delay the
+            // delivery flow or other devices; DeviceSender serializes blinks
+            // per clock and restores the original brightness/mode.
+            scope.launch {
+                val blinkedOk = app.deviceSender.blink(device, blinkCount)
+                if (!blinkedOk) Log.i(TAG, "Blink alert failed on ${device.name} (count=$blinkCount)")
+            }
         }
         return if (outcome.success) outcome.lametricId else null
     }

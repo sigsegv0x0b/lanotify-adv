@@ -147,6 +147,19 @@ class RoutingTest {
     }
 
     @Test
+    fun `blink count prefers per-app override and clamps`() {
+        assertEquals(3, Routing.blinkCountFor("com.a", emptyMap(), 3))
+        assertEquals(0, Routing.blinkCountFor("com.a", emptyMap(), 0))
+        assertEquals(5, Routing.blinkCountFor("com.a", mapOf("com.a" to 5), 3))
+        assertEquals(0, Routing.blinkCountFor("com.a", mapOf("com.a" to 0), 3))
+        assertEquals(10, Routing.blinkCountFor("com.a", mapOf("com.a" to 99), 3))
+        assertEquals("Use global (3×)", Routing.blinkSummary(null, 3))
+        assertEquals("Off (global)", Routing.blinkSummary(null, 0))
+        assertEquals("Off", Routing.blinkSummary(0, 3))
+        assertEquals("4×", Routing.blinkSummary(4, 3))
+    }
+
+    @Test
     fun `priority policy`() {
         assertEquals(Priority.INFO, Routing.initialPriority(PriorityMode.AUTO))
         assertEquals(Priority.INFO, Routing.initialPriority(PriorityMode.INFO_ONLY))

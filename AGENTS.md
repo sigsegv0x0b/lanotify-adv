@@ -142,7 +142,19 @@ UI automation notes (learned the hard way):
 9. **Backup format:** `format = "lanotify-adv-settings"`, bump
    `SettingsTransfer.CURRENT_VERSION` for breaking changes and keep `parse`
    accepting older versions. Import = atomic replace-all (confirm first).
-10. **Activity log:** `LogEntry` lines must include the posted content
+10. **Blink alert:** `LaMetricClient.blinkDisplay` reads the clock's current
+    `display.brightness`/`brightness_mode`, flashes dim (`Routing.BLINK_DIM_PERCENT`
+    = 2) → bright (100) `count` times in **manual** mode (auto mode's ambient
+    sensor can swallow the flash), then restores the original brightness and
+    mode in `NonCancellable` finally with one retry. Fired async after a
+    successful non-silent delivery (persist refreshes skip it); count is
+    `Routing.blinkCountFor(pkg, appBlink, globalBlinkCount)`. Per-clock
+    blinks are serialized via `DeviceSender.blink` mutexes. Do not leave the
+    clock stuck in manual/dim state on failure.
+11. **Per-app Test button:** in `AppDetailScreen` — sends a sample using the
+    screen's currently selected icon/blink values via `sendAppTest` to
+    SSID-matching devices, logs it, and blinks if enabled.
+12. **Activity log:** `LogEntry` lines must include the posted content
     (`Routing.framesPreview`), source app (label + package), priority actually
     used (`SendOutcome.priority`), cycles and sound (or `silent`). Clear/read
     deletions are logged from the listener and from the Active tab's manual

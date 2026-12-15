@@ -12,6 +12,9 @@ import app.lanotify.lametric.NotificationRequest
 import app.lanotify.lametric.Priority
 import app.lanotify.lametric.Sound
 import app.lanotify.lametric.Transport
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 data class SendOutcome(
     val success: Boolean,
@@ -110,6 +113,34 @@ class DeviceSender(
             frames = listOf(Frame("LANotify Adv test notification", icon = settings.defaultIcon.ifBlank { null })),
             settings = settings,
         )
+
+    /** Per-device locks so overlapping blinks on the same clock don't interleave. */
+    private val blinkLocks = ConcurrentHashMap<String, Mutex>()
+
+    /**
+     * Blinks the clock display [count] times (dim 2% -> 100% in manual mode)
+     * and restores the device's original brightness and mode afterwards.
+     * Returns false if the device/token is unavailable or the blink failed.
+     */
+    suspend fun blink(device: StoredDevice, count: Int): Boolean {
+        if (count <= 0) return false
+        val config = deviceConfig(device) ?: return false
+        val lock = blinkLocks.computeIfAbsent("${config.host}:${config.port}") { Mutex() }
+        return lock.withLock {
+            try {
+                client.blinkDisplay(
+                    device = config,
+                    count = count.coerceAtMost(Routing.MAX_BLINKS),
+                    dimPercent = Routing.BLINK_DIM_PERCENT,
+                    brightPercent = Routing.BLINK_BRIGHT_PERCENT,
+                    stepMillis = Routing.BLINK_STEP_MS,
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
 
     suspend fun dismiss(device: StoredDevice, lametricId: String): Boolean {
         val config = deviceConfig(device) ?: return false

@@ -84,6 +84,39 @@ class ClientTest {
     }
 
     @Test
+    fun `setDisplay puts brightness and mode`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"success":{"data":{}}}"""))
+        client.setDisplay(device, brightness = 50, brightnessMode = "manual")
+        val recorded = server.takeRequest()
+        assertEquals("PUT", recorded.method)
+        assertEquals("/api/v2/device/display", recorded.path)
+        val body = recorded.body.readUtf8()
+        assertTrue(body.contains("\"brightness\":50"))
+        assertTrue(body.contains("\"brightness_mode\":\"manual\""))
+    }
+
+    @Test
+    fun `blinkDisplay dims brightens and restores original state`() = runBlocking {
+        val deviceJson = """{"display":{"brightness":40,"brightness_mode":"auto"}}"""
+        server.enqueue(MockResponse().setResponseCode(200).setBody(deviceJson)) // deviceInfo
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"success":{}}""")) // dim
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"success":{}}""")) // bright
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"success":{}}""")) // restore
+
+        client.blinkDisplay(device, count = 1, dimPercent = 2, brightPercent = 100, stepMillis = 0)
+
+        assertEquals("GET", server.takeRequest().method)
+        val dim = server.takeRequest()
+        assertTrue(dim.body.readUtf8().contains("\"brightness\":2"))
+        val bright = server.takeRequest()
+        assertTrue(bright.body.readUtf8().contains("\"brightness\":100"))
+        val restore = server.takeRequest()
+        val restoreBody = restore.body.readUtf8()
+        assertTrue(restoreBody.contains("\"brightness\":40"))
+        assertTrue(restoreBody.contains("\"brightness_mode\":\"auto\""))
+    }
+
+    @Test
     fun `dismiss deletes by id`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"success":true}"""))
         client.dismissNotification(device, "7")

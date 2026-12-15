@@ -121,6 +121,22 @@ object Routing {
         }
     }
 
+    /** Blink-alert visual parameters: dim then full brightness (manual mode during flash). */
+    const val BLINK_DIM_PERCENT = 2
+    const val BLINK_BRIGHT_PERCENT = 100
+    const val BLINK_STEP_MS = 500L
+    const val MAX_BLINKS = 10
+
+    /** Effective blink count for an app: per-app override if present, else global (0 = off). */
+    fun blinkCountFor(packageName: String, appBlink: Map<String, Int>, globalCount: Int): Int =
+        (appBlink[packageName] ?: globalCount).coerceIn(0, MAX_BLINKS)
+
+    fun blinkSummary(override: Int?, globalCount: Int): String = when {
+        override == null -> if (globalCount <= 0) "Off (global)" else "Use global (${globalCount.coerceAtMost(MAX_BLINKS)}×)"
+        override <= 0 -> "Off"
+        else -> "${override.coerceAtMost(MAX_BLINKS)}×"
+    }
+
     /** First-attempt priority for a mode; AUTO starts at INFO and escalates on rejection. */
     fun initialPriority(mode: PriorityMode): Priority = when (mode) {
         PriorityMode.CRITICAL_ONLY -> Priority.CRITICAL

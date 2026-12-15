@@ -1,6 +1,8 @@
 package app.lanotify.lametric
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -74,6 +76,71 @@ class LaMetricClient(
         val body = execute(device, request)
         runCatching { json.decodeFromString(DeviceInfo.serializer(), body) }
             .getOrElse { throw LaMetricException.Parse("cannot parse device info: $body", it) }
+    }
+
+    /**
+     * Updates display brightness (2..100) and/or brightness mode ("auto" or
+     * "manual") via `PUT /api/v2/device/display`.
+     *
+     * Note: in "auto" mode the ambient sensor can keep the actual LED output
+     * below the stored brightness value, so a visible full-brightness flash
+     * needs `brightnessMode = "manual"` during the flash.
+     */
+    suspend fun setDisplay(
+        device: DeviceConfig,
+        brightness: Int? = null,
+        brightnessMode: String? = null,
+    ) {
+        withContext(Dispatchers.IO) {
+            val body = json.encodeToString(
+                DisplayUpdate.serializer(),
+                DisplayUpdate(brightness = brightness, brightnessMode = brightnessMode),
+            )
+            val request = authorizedRequest(device, path = "/api/v2/device/display")
+                .put(body.toRequestBody("application/json".toMediaType()))
+                .build()
+            execute(device, request)
+        }
+    }
+
+    /**
+     * Blinks the clock display [count] times: dim to [dimPercent], then
+     * full [brightPercent] (manual mode so auto-brightness cannot swallow the
+     * flash), holding each level for [stepMillis]. The device's original
+     * brightness and mode are restored afterwards even on failure.
+     */
+    suspend fun blinkDisplay(
+        device: DeviceConfig,
+        count: Int,
+        dimPercent: Int = 2,
+        brightPercent: Int = 100,
+        stepMillis: Long = 500L,
+    ) {
+        if (count <= 0) return
+        val original = runCatching { deviceInfo(device).display }.getOrNull()
+        try {
+            repeat(count) {
+                setDisplay(device, brightness = dimPercent, brightnessMode = "manual")
+                if (stepMillis > 0) delay(stepMillis)
+                setDisplay(device, brightness = brightPercent, brightnessMode = "manual")
+                if (stepMillis > 0) delay(stepMillis)
+            }
+        } finally {
+            // Restore must run even when the coroutine was cancelled, and gets
+            // one retry so a transient LAN error doesn't leave the clock in
+            // manual/dim state.
+            val restoreBrightness = original?.brightness ?: brightPercent
+            val restoreMode = original?.brightnessMode ?: "auto"
+            withContext(NonCancellable) {
+                for (attempt in 0..1) {
+                    val restored = runCatching {
+                        setDisplay(device, brightness = restoreBrightness, brightnessMode = restoreMode)
+                    }.isSuccess
+                    if (restored) break
+                    if (attempt == 0) delay(250)
+                }
+            }
+        }
     }
 
     private fun authorizedRequest(device: DeviceConfig, path: String): Request.Builder =

@@ -224,6 +224,69 @@ private fun LanotifyRoot() {
         }
     }
 
+    /** Sends a sample notification for one app using the currently selected icon/blink values. */
+    fun sendAppTest(appInfo: InstalledApp, iconText: String, blinkCount: Int) {
+        scope.launch {
+            val currentSettings = app.store.settings()
+            val allDevices = app.store.devices()
+            app.ssidTracker.refresh()
+            val targets = Routing.matchingDevices(
+                allDevices,
+                app.ssidTracker.currentSsid.value,
+                currentSettings.ignoreSsidRouting,
+            )
+            if (targets.isEmpty()) {
+                showMessage("No enabled device matches the current network")
+                return@launch
+            }
+            val icon = iconText.trim().ifBlank { null } ?: currentSettings.defaultIcon
+            val frames = Routing.buildFrames(
+                appLabel = appInfo.label,
+                title = "Test notification",
+                text = "This is how ${appInfo.label} alerts will look",
+                includeAppName = currentSettings.includeAppName,
+                icon = icon,
+            )
+            val preview = Routing.framesPreview(frames)
+            var anySuccess = false
+            for (device in targets) {
+                val outcome = app.deviceSender.sendFrames(device, frames, currentSettings)
+                val details = buildString {
+                    outcome.priority?.let { append(it.name.lowercase()) }
+                    outcome.cycles?.let {
+                        if (isNotEmpty()) append(" · ")
+                        append("cycles=").append(it)
+                    }
+                    if (blinkCount > 0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("blink=").append(blinkCount)
+                    }
+                    outcome.sound?.let {
+                        if (isNotEmpty()) append(" · ")
+                        append("sound=").append(it.id)
+                    }
+                    if (isNotEmpty()) append(" · ")
+                    append(preview)
+                }
+                val message = if (outcome.success) {
+                    "Test sent to ${device.name} (id=${outcome.lametricId}) — " +
+                        "${appInfo.label} (${appInfo.packageName}) — $details"
+                } else {
+                    "Test to ${device.name} failed — ${appInfo.label} (${appInfo.packageName}): " +
+                        "${outcome.errorMessage} — $details"
+                }
+                app.store.addLog(LogEntry(System.currentTimeMillis(), outcome.success, message))
+                if (outcome.success) {
+                    anySuccess = true
+                    if (blinkCount > 0) {
+                        scope.launch { app.deviceSender.blink(device, blinkCount) }
+                    }
+                }
+            }
+            showMessage(if (anySuccess) "Test sent for ${appInfo.label}" else "Test failed")
+        }
+    }
+
     /** Clears the given active notifications from the clocks and stops their loops. */
     suspend fun clearActiveItems(items: List<ActiveNotification>) {
         if (items.isEmpty()) return
@@ -379,6 +442,8 @@ private fun LanotifyRoot() {
                     selectedPackages = settings.selectedPackages,
                     appIcons = settings.appIcons,
                     appRenotify = settings.appRenotify,
+                    appBlink = settings.appBlink,
+                    globalBlinkCount = settings.blinkCount,
                     filter = appsFilter,
                     onFilterChange = { appsFilter = it },
                     query = appsQuery,
@@ -445,9 +510,12 @@ private fun LanotifyRoot() {
                     iconOverride = settings.appIcons[current.app.packageName],
                     defaultIcon = settings.defaultIcon,
                     renotify = settings.appRenotify[current.app.packageName],
+                    blinkOverride = settings.appBlink[current.app.packageName],
+                    globalBlinkCount = settings.blinkCount,
                     isOwnPackage = current.app.packageName == context.packageName,
                     onBack = { screen = Screen.Apps },
-                    onSave = { pkg, forwarding, iconId, renotifyConfig ->
+                    onTest = { iconText, blinkCount -> sendAppTest(current.app, iconText, blinkCount) },
+                    onSave = { pkg, forwarding, iconId, renotifyConfig, blinkOverrideOut ->
                         scope.launch {
                             app.store.updateSettings { s ->
                                 s.copy(
@@ -465,6 +533,11 @@ private fun LanotifyRoot() {
                                         s.appRenotify - pkg
                                     } else {
                                         s.appRenotify + (pkg to renotifyConfig)
+                                    },
+                                    appBlink = if (blinkOverrideOut == null) {
+                                        s.appBlink - pkg
+                                    } else {
+                                        s.appBlink + (pkg to blinkOverrideOut)
                                     },
                                 )
                             }
@@ -970,6 +1043,8 @@ private fun AppsScreen(
     selectedPackages: List<String>,
     appIcons: Map<String, String>,
     appRenotify: Map<String, AppRenotifyConfig>,
+    appBlink: Map<String, Int>,
+    globalBlinkCount: Int,
     filter: AppFilter,
     onFilterChange: (AppFilter) -> Unit,
     query: String,
@@ -1119,6 +1194,10 @@ private fun AppsScreen(
                                     "Renotify: ${Routing.renotifySummary(appRenotify[appInfo.packageName])}",
                                     style = MaterialTheme.typography.labelSmall,
                                 )
+                                Text(
+                                    "Blink: ${Routing.blinkSummary(appBlink[appInfo.packageName], globalBlinkCount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                             }
                         }
                         Checkbox(
@@ -1146,9 +1225,12 @@ private fun AppDetailScreen(
     iconOverride: String?,
     defaultIcon: String,
     renotify: AppRenotifyConfig?,
+    blinkOverride: Int?,
+    globalBlinkCount: Int,
     isOwnPackage: Boolean,
     onBack: () -> Unit,
-    onSave: (String, Boolean, String?, AppRenotifyConfig?) -> Unit,
+    onTest: (String, Int) -> Unit,
+    onSave: (String, Boolean, String?, AppRenotifyConfig?, Int?) -> Unit,
 ) {
     val pkg = appInfo.packageName
     val canConfigure = !isOwnPackage && appInfo.androidEnabled
@@ -1161,6 +1243,23 @@ private fun AppDetailScreen(
     var minutesUnit by remember(pkg, renotify) { mutableStateOf(storedSeconds >= 60) }
     var intervalText by remember(pkg, renotify) {
         mutableStateOf(if (storedSeconds >= 60) (storedSeconds / 60).toString() else storedSeconds.toString())
+    }
+    var blinkChoice by remember(pkg, blinkOverride) {
+        mutableStateOf(
+            when {
+                blinkOverride == null -> "global"
+                blinkOverride <= 0 -> "off"
+                else -> "custom"
+            },
+        )
+    }
+    var blinkCountText by remember(pkg, blinkOverride) {
+        mutableStateOf((blinkOverride?.takeIf { it > 0 } ?: globalBlinkCount.coerceAtLeast(1)).toString())
+    }
+    fun currentBlinkCount(): Int = when (blinkChoice) {
+        "global" -> globalBlinkCount
+        "off" -> 0
+        else -> (blinkCountText.toIntOrNull() ?: 1).coerceIn(1, Routing.MAX_BLINKS)
     }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -1189,6 +1288,19 @@ private fun AppDetailScreen(
                     }
                 }
             }
+        }
+
+        item {
+            OutlinedButton(
+                onClick = { onTest(iconText.trim(), currentBlinkCount()) },
+                enabled = canConfigure,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Send test notification") }
+            Text(
+                "Shows how this app's alert looks on the clock, using the icon and blink count " +
+                    "currently selected on this screen (even before saving).",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
 
         item {
@@ -1369,6 +1481,63 @@ private fun AppDetailScreen(
             }
         }
 
+        item {
+            SectionCard("Blink alert") {
+                Text(
+                    "Flashes the clock display 2% ↔ 100% brightness a few times when this app's " +
+                        "notification arrives (brightness mode is switched to manual during the " +
+                        "blink, then the previous brightness and mode are restored).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = blinkChoice == "global",
+                        onClick = { blinkChoice = "global" },
+                        enabled = canConfigure,
+                    )
+                    Text(
+                        if (globalBlinkCount > 0) {
+                            "Use global default (${globalBlinkCount}×)"
+                        } else {
+                            "Use global default (currently off)"
+                        },
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = blinkChoice == "off",
+                        onClick = { blinkChoice = "off" },
+                        enabled = canConfigure,
+                    )
+                    Text("Off — no blink for this app")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = blinkChoice == "custom",
+                        onClick = { blinkChoice = "custom" },
+                        enabled = canConfigure,
+                    )
+                    Text("Custom number of blinks")
+                }
+                if (blinkChoice == "custom") {
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = blinkCountText,
+                        onValueChange = {
+                            blinkCountText = it.filter { c -> c.isDigit() }
+                            error = null
+                        },
+                        label = { Text("Blinks (1–${Routing.MAX_BLINKS})") },
+                        singleLine = true,
+                        enabled = canConfigure,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
         if (error != null) {
             item { Text(error!!, color = MaterialTheme.colorScheme.error) }
         }
@@ -1388,6 +1557,10 @@ private fun AppDetailScreen(
                         mode != RenotifyMode.OFF && mode != RenotifyMode.PERSIST_UNTIL_CLEARED &&
                             (intervalSeconds == null || intervalSeconds !in 5..86_400) ->
                             "Interval must be between 5 seconds and 24 hours"
+                        blinkChoice == "custom" &&
+                            (blinkCountText.toIntOrNull() == null ||
+                                blinkCountText.toIntOrNull() !in 1..Routing.MAX_BLINKS) ->
+                            "Blink count must be between 1 and ${Routing.MAX_BLINKS}"
                         else -> null
                     }
                     if (error == null) {
@@ -1403,6 +1576,11 @@ private fun AppDetailScreen(
                                     count = countValue ?: 3,
                                     intervalSeconds = intervalSeconds ?: storedSeconds,
                                 )
+                            },
+                            when (blinkChoice) {
+                                "global" -> null
+                                "off" -> 0
+                                else -> blinkCountText.toIntOrNull()
                             },
                         )
                     }
@@ -1550,6 +1728,7 @@ private fun SettingsScreen(
     var includeAppName by remember(settings) { mutableStateOf(settings.includeAppName) }
     var dismissOnRemoval by remember(settings) { mutableStateOf(settings.dismissOnRemoval) }
     var ignoreSsid by remember(settings) { mutableStateOf(settings.ignoreSsidRouting) }
+    var blinkCountText by remember(settings) { mutableStateOf(settings.blinkCount.toString()) }
     var error by remember { mutableStateOf<String?>(null) }
 
     val context = LocalContext.current
@@ -1678,9 +1857,30 @@ private fun SettingsScreen(
         }
 
         item {
+            SectionCard("Blink alert") {
+                Text(
+                    "Global number of times the clock display flashes 2% ↔ 100% brightness when a " +
+                        "notification arrives (0 = off). Brightness is switched to manual during the " +
+                        "blink and the clock's previous brightness and mode are restored afterwards. " +
+                        "Each app can override this in its own settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = blinkCountText,
+                    onValueChange = { blinkCountText = it.filter { c -> c.isDigit() } },
+                    label = { Text("Blinks per alert (0 = off, max ${Routing.MAX_BLINKS})") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        item {
             SectionCard("Backup & restore") {
                 Text(
-                    "Exports all settings and devices (SSID lists, per-app icons/renotify, app selections) " +
+                    "Exports all settings and devices (SSID lists, per-app icons/renotify/blink, app selections) " +
                         "to one JSON file. Delivery history is not included.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -1730,9 +1930,12 @@ private fun SettingsScreen(
                 onClick = {
                     val repeat = soundRepeat.toIntOrNull()
                     val cyclesValue = cycles.toIntOrNull()
+                    val blinkValue = blinkCountText.toIntOrNull()
                     error = when {
                         repeat == null || repeat < 1 -> "Sound repeat must be a number ≥ 1"
                         cyclesValue == null || cyclesValue !in 0..99 -> "Cycles must be between 0 and 99"
+                        blinkValue == null || blinkValue !in 0..Routing.MAX_BLINKS ->
+                            "Blinks per alert must be between 0 and ${Routing.MAX_BLINKS}"
                         else -> null
                     }
                     if (error == null) {
@@ -1746,6 +1949,7 @@ private fun SettingsScreen(
                                 includeAppName = includeAppName,
                                 dismissOnRemoval = dismissOnRemoval,
                                 ignoreSsidRouting = ignoreSsid,
+                                blinkCount = blinkValue!!,
                             ),
                         )
                     }

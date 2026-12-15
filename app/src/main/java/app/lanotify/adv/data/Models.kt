@@ -57,6 +57,10 @@ data class AppSettings(
     val appIcons: Map<String, String> = emptyMap(),
     /** Per-package renotify policies. Absent = notify once (no repeats). */
     val appRenotify: Map<String, AppRenotifyConfig> = emptyMap(),
+    /** Global blink-alert count per notification (0 = off). */
+    val blinkCount: Int = 3,
+    /** Per-package blink overrides: 0 = off, N = blinks. Absent = use [blinkCount]. */
+    val appBlink: Map<String, Int> = emptyMap(),
     val priorityMode: String = PriorityMode.AUTO.name,
     val defaultIcon: String = "i555",
     val soundId: String = "notification",

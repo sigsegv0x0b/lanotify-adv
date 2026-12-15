@@ -52,10 +52,25 @@ data class NotificationRequest(
 }
 
 /** Minimal parsed view of `GET /api/v2/device`. */
+/** Display state reported by `GET /api/v2/device`. */
+@Serializable
+data class DisplayState(
+    val brightness: Int? = null,
+    @SerialName("brightness_mode") val brightnessMode: String? = null,
+)
+
+/** Body for `PUT /api/v2/device/display` (null fields are omitted on the wire). */
+@Serializable
+data class DisplayUpdate(
+    val brightness: Int? = null,
+    @SerialName("brightness_mode") val brightnessMode: String? = null,
+)
+
 @Serializable
 data class DeviceInfo(
     val id: String? = null,
     val name: String? = null,
     val model: String? = null,
     @SerialName("os_version") val osVersion: String? = null,
+    val display: DisplayState? = null,
 )

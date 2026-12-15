@@ -56,6 +56,15 @@ right clock, and only on the right Wi-Fi network.
 - **Backup & restore** — export all settings + devices to one JSON file
   (`lanotify-adv-settings-*.json`) and import it back anywhere (see the
   plain-text-token warning below)
+- **Blink alert** — the clock display flashes **2% ↔ 100%** brightness a
+  configurable number of times when an alert arrives (global count in
+  Settings, per-app override: use global / off / custom N). Brightness mode
+  is temporarily forced to `manual` during the flash (auto ambient overrides
+  the flash otherwise) and the clock's original brightness + mode are always
+  restored afterwards. Silently skipped on persist refreshes.
+- **Per-app Test button** — in an app's detail screen, “Send test
+  notification” previews the exact look on the clock using the icon, blink
+  count and settings currently selected on that screen (even before saving)
 - **Active notifications tab** — live state of what is currently on the
   clocks (source app, content, device/id, renotify mode), with per-item
   **Clear** and **Clear all** buttons that dismiss the clock copy and stop
