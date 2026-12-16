@@ -39,6 +39,35 @@ object Routing {
         return enabled.filter { device -> device.ssids.any { normalizeSsid(it) == ssid } }
     }
 
+    /**
+     * Final targets for an app's notification: the per-app device selection
+     * (absent = all devices), restricted to enabled devices whose SSID list
+     * matches the current network.
+     */
+    fun targetDevices(
+        devices: List<StoredDevice>,
+        packageName: String,
+        appDevices: Map<String, List<String>>,
+        rawSsid: String?,
+        ignoreSsidRouting: Boolean,
+    ): List<StoredDevice> {
+        val selectedIds = appDevices[packageName]
+        val candidates = if (selectedIds == null) {
+            devices
+        } else {
+            val ids = selectedIds.toSet()
+            devices.filter { it.id in ids }
+        }
+        return matchingDevices(candidates, rawSsid, ignoreSsidRouting)
+    }
+
+    /** Human summary of an app's device restriction for list rows. */
+    fun devicesSummary(selection: List<String>?, devices: List<StoredDevice>): String {
+        if (selection == null) return "All"
+        val names = devices.filter { it.id in selection }.map { it.name }
+        return names.joinToString().ifBlank { "None" }
+    }
+
     /** Forward only allowlisted, third-party packages. Empty allowlist forwards nothing. */
     fun shouldForward(packageName: String, selectedPackages: Collection<String>, ownPackage: String): Boolean =
         packageName != ownPackage && packageName in selectedPackages

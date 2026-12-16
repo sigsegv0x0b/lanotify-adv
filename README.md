@@ -40,6 +40,11 @@ right clock, and only on the right Wi-Fi network.
   state, and **SSID allowlist** (add the current network with one tap)
 - **Per-app settings on one screen** (tap an app in the list):
   - forwarding on/off
+  - **device selection**: All enabled devices (default — new devices
+    included automatically) or Only selected devices (checkbox list with
+    per-device “on this network” hints). Still combined with each device's
+    enabled state and SSID routing; the per-app Test button respects the
+    current selection too
   - **LaMetric icon override** per app (any gallery ID, with fetched-and-cached
     preview thumbnails; blank = global default) — or **App icon (pixel art)**:
     the app converts the source app's own Android icon into an 8×8 PNG

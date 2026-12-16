@@ -172,7 +172,15 @@ UI automation notes (learned the hard way):
     Cache the result in `AppSettings.appIconArt[pkg]` (generated once; listener
     or `sendAppTest` generates on miss; UI "Refresh app icon" forces regen).
     `LaMetricIconPreview` renders both gallery codes and data URIs.
-13. **Activity log:** `LogEntry` lines must include the posted content
+13. **Per-app devices:** `AppSettings.appDevices` maps package → allowed
+    device ids (absent = all enabled devices; present empty list = none).
+    Final target list is `Routing.targetDevices(devices, pkg, appDevices, rawSsid,
+    ignoreSsidRouting)` — applies per-app selection + device enabled + SSID
+    match. Used by the listener, renotify/persist loop, and `sendAppTest`
+    (which honors the screen's unsaved selection by overriding the map).
+    `AppDetailScreen` UI: "All enabled devices" vs "Only selected devices"
+    (checkbox rows, entire row clickable) and blocks saving zero selected.
+14. **Activity log:** `LogEntry` lines must include the posted content
     (`Routing.framesPreview`), source app (label + package), priority actually
     used (`SendOutcome.priority`), cycles and sound (or `silent`). Clear/read
     deletions are logged from the listener and from the Active tab's manual

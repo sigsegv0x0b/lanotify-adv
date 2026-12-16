@@ -67,6 +67,12 @@ data class AppSettings(
     val blinkCount: Int = 3,
     /** Per-package blink overrides: 0 = off, N = blinks. Absent = use [blinkCount]. */
     val appBlink: Map<String, Int> = emptyMap(),
+    /**
+     * Per-package device restriction: package -> allowed device ids.
+     * Absent = all enabled devices (default); a present list limits the app
+     * to those device ids (still subject to device enabled + SSID routing).
+     */
+    val appDevices: Map<String, List<String>> = emptyMap(),
     val priorityMode: String = PriorityMode.AUTO.name,
     val defaultIcon: String = "i555",
     val soundId: String = "notification",

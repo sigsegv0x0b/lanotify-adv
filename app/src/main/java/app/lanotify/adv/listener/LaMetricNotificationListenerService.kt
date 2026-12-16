@@ -144,7 +144,13 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
         app.ssidTracker.refresh()
         val currentSsid = app.ssidTracker.currentSsid.value
         val allDevices = app.store.devicesFlow.first()
-        val targets = Routing.matchingDevices(allDevices, currentSsid, settings.ignoreSsidRouting)
+        val targets = Routing.targetDevices(
+            devices = allDevices,
+            packageName = sbn.packageName,
+            appDevices = settings.appDevices,
+            rawSsid = currentSsid,
+            ignoreSsidRouting = settings.ignoreSsidRouting,
+        )
         val renotifyConfig = settings.appRenotify[sbn.packageName] ?: AppRenotifyConfig()
         val shouldLoop = Routing.shouldRenotify(renotifyConfig)
         val blinkCount = Routing.blinkCountFor(sbn.packageName, settings.appBlink, settings.blinkCount)
@@ -266,10 +272,12 @@ class LaMetricNotificationListenerService : NotificationListenerService() {
 
                 app.ssidTracker.refresh()
                 val devicesNow = app.store.devicesFlow.first()
-                val targetsNow = Routing.matchingDevices(
-                    devicesNow,
-                    app.ssidTracker.currentSsid.value,
-                    fresh.ignoreSsidRouting,
+                val targetsNow = Routing.targetDevices(
+                    devices = devicesNow,
+                    packageName = pkg,
+                    appDevices = fresh.appDevices,
+                    rawSsid = app.ssidTracker.currentSsid.value,
+                    ignoreSsidRouting = fresh.ignoreSsidRouting,
                 )
                 if (targetsNow.isEmpty()) continue
 

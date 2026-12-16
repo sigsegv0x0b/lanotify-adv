@@ -172,6 +172,38 @@ class RoutingTest {
     }
 
     @Test
+    fun `targetDevices applies per-app device selection with ssid and enabled filters`() {
+        val home = device("home", listOf("HomeNet")).copy(id = "d1")
+        val office = device("office", listOf("OfficeNet")).copy(id = "d2")
+        val off = device("off", listOf("HomeNet"), enabled = false).copy(id = "d3")
+        val devices = listOf(home, office, off)
+
+        // absent entry = all devices (subject to network + enabled)
+        assertEquals(
+            listOf("home"),
+            Routing.targetDevices(devices, "com.app", emptyMap(), "HomeNet", false).map { it.name },
+        )
+        // restrict to office on HomeNet -> none (SSID mismatch)
+        assertTrue(Routing.targetDevices(devices, "com.app", mapOf("com.app" to listOf("d2")), "HomeNet", false).isEmpty())
+        // restrict to office on OfficeNet -> office
+        assertEquals(
+            listOf("office"),
+            Routing.targetDevices(devices, "com.app", mapOf("com.app" to listOf("d2")), "OfficeNet", false).map { it.name },
+        )
+        // empty selection list -> none
+        assertTrue(Routing.targetDevices(devices, "com.app", mapOf("com.app" to emptyList()), "HomeNet", false).isEmpty())
+        // ignoreSsidRouting still respects per-app selection, enabled filter
+        assertEquals(
+            listOf("office"),
+            Routing.targetDevices(devices, "com.app", mapOf("com.app" to listOf("d2", "d3")), null, true).map { it.name },
+        )
+        // summary
+        assertEquals("All", Routing.devicesSummary(null, devices))
+        assertEquals("home", Routing.devicesSummary(listOf("d1"), devices))
+        assertEquals("None", Routing.devicesSummary(listOf("missing"), devices))
+    }
+
+    @Test
     fun `priority policy`() {
         assertEquals(Priority.INFO, Routing.initialPriority(PriorityMode.AUTO))
         assertEquals(Priority.INFO, Routing.initialPriority(PriorityMode.INFO_ONLY))

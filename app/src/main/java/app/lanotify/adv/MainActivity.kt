@@ -226,19 +226,31 @@ private fun LanotifyRoot() {
         }
     }
 
-    /** Sends a sample notification for one app using the currently selected icon/blink values. */
-    fun sendAppTest(appInfo: InstalledApp, iconText: String, blinkCount: Int) {
+    /** Sends a sample notification for one app using the currently selected icon/blink/device values. */
+    fun sendAppTest(
+        appInfo: InstalledApp,
+        iconText: String,
+        blinkCount: Int,
+        deviceSelection: List<String>?,
+    ) {
         scope.launch {
             val currentSettings = app.store.settings()
             val allDevices = app.store.devices()
             app.ssidTracker.refresh()
-            val targets = Routing.matchingDevices(
-                allDevices,
-                app.ssidTracker.currentSsid.value,
-                currentSettings.ignoreSsidRouting,
+            val appDevicesMap = if (deviceSelection != null) {
+                currentSettings.appDevices + (appInfo.packageName to deviceSelection)
+            } else {
+                currentSettings.appDevices - appInfo.packageName
+            }
+            val targets = Routing.targetDevices(
+                devices = allDevices,
+                packageName = appInfo.packageName,
+                appDevices = appDevicesMap,
+                rawSsid = app.ssidTracker.currentSsid.value,
+                ignoreSsidRouting = currentSettings.ignoreSsidRouting,
             )
             if (targets.isEmpty()) {
-                showMessage("No enabled device matches the current network")
+                showMessage("No eligible device for this app (check device selection and current Wi-Fi)")
                 return@launch
             }
             val choice = iconText.trim().ifBlank { null } ?: currentSettings.defaultIcon
@@ -456,6 +468,8 @@ private fun LanotifyRoot() {
                     appIcons = settings.appIcons,
                     appRenotify = settings.appRenotify,
                     appBlink = settings.appBlink,
+                    appDevices = settings.appDevices,
+                    devices = devices,
                     globalBlinkCount = settings.blinkCount,
                     filter = appsFilter,
                     onFilterChange = { appsFilter = it },
@@ -526,6 +540,9 @@ private fun LanotifyRoot() {
                     appIconArt = settings.appIconArt[current.app.packageName],
                     blinkOverride = settings.appBlink[current.app.packageName],
                     globalBlinkCount = settings.blinkCount,
+                    devices = devices,
+                    selectedDeviceIds = settings.appDevices[current.app.packageName],
+                    currentSsid = currentSsid,
                     isOwnPackage = current.app.packageName == context.packageName,
                     onBack = { screen = Screen.Apps },
                     onRefreshAppIcon = { force ->
@@ -550,8 +567,10 @@ private fun LanotifyRoot() {
                             }
                         }
                     },
-                    onTest = { iconText, blinkCount -> sendAppTest(current.app, iconText, blinkCount) },
-                    onSave = { pkg, forwarding, iconId, renotifyConfig, blinkOverrideOut ->
+                    onTest = { iconText, blinkCount, deviceSelection ->
+                        sendAppTest(current.app, iconText, blinkCount, deviceSelection)
+                    },
+                    onSave = { pkg, forwarding, iconId, renotifyConfig, blinkOverrideOut, deviceSelection ->
                         scope.launch {
                             app.store.updateSettings { s ->
                                 s.copy(
@@ -574,6 +593,11 @@ private fun LanotifyRoot() {
                                         s.appBlink - pkg
                                     } else {
                                         s.appBlink + (pkg to blinkOverrideOut)
+                                    },
+                                    appDevices = if (deviceSelection == null) {
+                                        s.appDevices - pkg
+                                    } else {
+                                        s.appDevices + (pkg to deviceSelection)
                                     },
                                 )
                             }
@@ -1080,6 +1104,8 @@ private fun AppsScreen(
     appIcons: Map<String, String>,
     appRenotify: Map<String, AppRenotifyConfig>,
     appBlink: Map<String, Int>,
+    appDevices: Map<String, List<String>>,
+    devices: List<StoredDevice>,
     globalBlinkCount: Int,
     filter: AppFilter,
     onFilterChange: (AppFilter) -> Unit,
@@ -1238,6 +1264,10 @@ private fun AppsScreen(
                                     "Blink: ${Routing.blinkSummary(appBlink[appInfo.packageName], globalBlinkCount)}",
                                     style = MaterialTheme.typography.labelSmall,
                                 )
+                                Text(
+                                    "Devices: ${Routing.devicesSummary(appDevices[appInfo.packageName], devices)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                             }
                         }
                         Checkbox(
@@ -1268,11 +1298,14 @@ private fun AppDetailScreen(
     appIconArt: String?,
     blinkOverride: Int?,
     globalBlinkCount: Int,
+    devices: List<StoredDevice>,
+    selectedDeviceIds: List<String>?,
+    currentSsid: String?,
     isOwnPackage: Boolean,
     onBack: () -> Unit,
     onRefreshAppIcon: (Boolean) -> Unit,
-    onTest: (String, Int) -> Unit,
-    onSave: (String, Boolean, String?, AppRenotifyConfig?, Int?) -> Unit,
+    onTest: (String, Int, List<String>?) -> Unit,
+    onSave: (String, Boolean, String?, AppRenotifyConfig?, Int?, List<String>?) -> Unit,
 ) {
     val pkg = appInfo.packageName
     val canConfigure = !isOwnPackage && appInfo.androidEnabled
@@ -1293,6 +1326,15 @@ private fun AppDetailScreen(
     var intervalText by remember(pkg, renotify) {
         mutableStateOf(if (storedSeconds >= 60) (storedSeconds / 60).toString() else storedSeconds.toString())
     }
+    var onlySelectedDevices by remember(pkg, selectedDeviceIds) {
+        mutableStateOf(selectedDeviceIds != null)
+    }
+    val checkedDeviceIds = remember(pkg, selectedDeviceIds) {
+        mutableStateListOf<String>().apply { addAll(selectedDeviceIds.orEmpty()) }
+    }
+    fun deviceSelectionForTest(): List<String>? =
+        if (onlySelectedDevices) checkedDeviceIds.filter { id -> devices.any { it.id == id } } else null
+
     var blinkChoice by remember(pkg, blinkOverride) {
         mutableStateOf(
             when {
@@ -1345,16 +1387,123 @@ private fun AppDetailScreen(
                     onTest(
                         if (useAppIcon) Routing.APP_ICON_SENTINEL else iconText.trim(),
                         currentBlinkCount(),
+                        deviceSelectionForTest(),
                     )
                 },
                 enabled = canConfigure,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Send test notification") }
             Text(
-                "Shows how this app's alert looks on the clock, using the icon and blink count " +
-                    "currently selected on this screen (even before saving).",
+                "Shows how this app's alert looks on the clock, using the icon, blink count and " +
+                    "devices currently selected on this screen (even before saving).",
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+
+        item {
+            SectionCard("Devices") {
+                Text(
+                    "Send this app's notifications to:",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = canConfigure) { onlySelectedDevices = false },
+                ) {
+                    RadioButton(
+                        selected = !onlySelectedDevices,
+                        onClick = null,
+                        enabled = canConfigure,
+                    )
+                    Text("All enabled devices")
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = canConfigure) { onlySelectedDevices = true },
+                ) {
+                    RadioButton(
+                        selected = onlySelectedDevices,
+                        onClick = null,
+                        enabled = canConfigure,
+                    )
+                    Text("Only selected devices")
+                }
+                if (!onlySelectedDevices) {
+                    Text(
+                        "Default — new devices are included automatically. Each device still needs " +
+                            "to be enabled and on one of its configured Wi-Fi networks.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    Spacer(Modifier.height(4.dp))
+                    if (devices.isEmpty()) {
+                        Text(
+                            "No devices configured yet. Add one in the Devices tab.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        Row {
+                            TextButton(
+                                onClick = {
+                                    checkedDeviceIds.clear()
+                                    checkedDeviceIds.addAll(devices.map { it.id })
+                                    error = null
+                                },
+                                enabled = canConfigure,
+                            ) { Text("Select all") }
+                            TextButton(
+                                onClick = {
+                                    checkedDeviceIds.clear()
+                                    error = null
+                                },
+                                enabled = canConfigure,
+                            ) { Text("Clear") }
+                        }
+                        val normalizedSsid = Routing.normalizeSsid(currentSsid)
+                        for (device in devices) {
+                            val checked = device.id in checkedDeviceIds
+                            val toggle = {
+                                if (checked) checkedDeviceIds.remove(device.id) else checkedDeviceIds.add(device.id)
+                                error = null
+                            }
+                            val hint = when {
+                                !device.enabled -> "disabled"
+                                normalizedSsid == null -> "current Wi-Fi unknown"
+                                device.ssids.any { Routing.normalizeSsid(it) == normalizedSsid } -> "on this network"
+                                else -> "not on current Wi-Fi"
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = canConfigure) { toggle() }
+                                    .padding(vertical = 2.dp),
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = null,
+                                    enabled = canConfigure,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        device.name + if (device.enabled) "" else " (disabled)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        "${device.host}:${device.port} · $hint",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         item {
@@ -1651,6 +1800,7 @@ private fun AppDetailScreen(
                     val intervalValue = intervalText.toIntOrNull()
                     val intervalSeconds = intervalValue?.let { if (minutesUnit) it * 60 else it }
                     val countValue = countText.toIntOrNull()
+                    val selectedDevices = deviceSelectionForTest()
                     error = when {
                         !useAppIcon && trimmedIcon.isNotEmpty() &&
                             !trimmedIcon.matches(Regex("^[A-Za-z0-9]+$")) ->
@@ -1664,6 +1814,8 @@ private fun AppDetailScreen(
                             (blinkCountText.toIntOrNull() == null ||
                                 blinkCountText.toIntOrNull() !in 1..Routing.MAX_BLINKS) ->
                             "Blink count must be between 1 and ${Routing.MAX_BLINKS}"
+                        onlySelectedDevices && selectedDevices.isNullOrEmpty() ->
+                            "Select at least one device or choose All enabled devices"
                         else -> null
                     }
                     if (error == null) {
@@ -1685,6 +1837,7 @@ private fun AppDetailScreen(
                                 "off" -> 0
                                 else -> blinkCountText.toIntOrNull()
                             },
+                            if (onlySelectedDevices) selectedDevices else null,
                         )
                     }
                 },
